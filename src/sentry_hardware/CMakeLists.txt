@@ -20,18 +20,14 @@ find_package(sensor_msgs REQUIRED)
 find_package(std_msgs REQUIRED)
 find_package(sentry_interfaces REQUIRED)
 
-# === rs_driver（add_subdirectory，模仿 rslidar_sdk 做法） ===
-# rs_driver 由 Dockerfile 在构建时 git clone 到此目录，不提交到 git 仓库
-# 本地开发时需手动 clone:
-#   git clone --depth 1 --branch v1.5.19 https://github.com/RoboSense-LiDAR/rs_driver.git \
-#       sentry_ws/src/sentry_hardware/rs_driver
+# === rs_driver（vendored，add_subdirectory，模仿 rslidar_sdk 做法） ===
+# rs_driver v1.5.19 已作为普通源码直接提交到本仓库 rs_driver/ 目录（BSD-3-Clause，
+# 上游 https://github.com/RoboSense-LiDAR/rs_driver.git）。克隆本仓库即可直接编译，
+# 无需 git submodule 或手动 clone。
 if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/rs_driver/CMakeLists.txt")
   message(FATAL_ERROR
-    "rs_driver not found at ${CMAKE_CURRENT_SOURCE_DIR}/rs_driver/\n"
-    "Please clone it manually for local development:\n"
-    "  git clone --depth 1 --branch v1.5.19 https://github.com/RoboSense-LiDAR/rs_driver.git \\\n"
-    "      ${CMAKE_CURRENT_SOURCE_DIR}/rs_driver\n"
-    "Or build via Docker (Dockerfile handles this automatically).")
+    "rs_driver not found at ${CMAKE_CURRENT_SOURCE_DIR}/rs_driver/.\n"
+    "该目录应已随本仓库提交；若缺失，请检查工作区是否完整。")
 endif()
 
 add_subdirectory(rs_driver)
