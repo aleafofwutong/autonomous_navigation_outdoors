@@ -143,11 +143,7 @@ ros2 control list_controllers
 
 ## 演示视频
 
-以下录屏展示当前 Gazebo、RViz 和 Nav2 导航流程。视频使用 Git LFS 管理，克隆后需要安装 Git LFS 才能取得完整文件。
-
-- [导航演示 1（3 分 18 秒）](docs/demo/output.mp4)
-- [导航演示 2（1 分 23 秒）](docs/demo/output2.mp4)
-- [导航演示 3（3 分 26 秒）](docs/demo/output3.mp4)
+本仓库镜像不含演示视频文件（原始仓库使用 Git LFS 管理，体积较大）。如需查看 Gazebo、RViz 和 Nav2 导航流程录屏，请到上游仓库 `aleafofwutong/mapping_and_navigation` 的 `docs/demo/` 目录获取。
 
 ## 建图模式
 
