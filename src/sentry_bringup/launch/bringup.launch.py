@@ -191,6 +191,7 @@ def _configure(context):
             'navigation.launch.py',
             {
                 'mode': mode,
+                'explore': LaunchConfiguration('explore'),
                 'map': map_path,
                 'use_sim_time': use_sim_time,
                 'use_rviz': 'true' if use_rviz else 'false',
@@ -234,6 +235,7 @@ def generate_launch_description():
 
     return LaunchDescription([
         DeclareLaunchArgument('mode', default_value='mapping'),
+        DeclareLaunchArgument('explore', default_value='false'),
         DeclareLaunchArgument('platform', default_value='sim'),
         DeclareLaunchArgument('simulator', default_value='gazebo'),
         DeclareLaunchArgument('map', default_value=''),

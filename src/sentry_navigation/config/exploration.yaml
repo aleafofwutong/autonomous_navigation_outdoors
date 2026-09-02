@@ -1,0 +1,25 @@
+frontier_explorer:
+  ros__parameters:
+    use_sim_time: false
+    map_topic: /map
+    scan_topic: /scan
+    action_name: /navigate_to_pose
+    update_period_sec: 2.0
+    min_cluster_size: 5
+    free_threshold: 50
+    occupied_threshold: 65
+    robot_radius_m: 0.32
+    obstacle_margin_m: 0.18
+    min_goal_distance_m: 0.65
+    fallback_goal_distance_m: 0.25
+    max_goal_distance_m: 5.0
+    max_frontier_clusters: 12
+    max_candidates_per_cluster: 8
+    goal_inset_m: 0.9
+    frontier_clearance_m: 0.25
+    visited_goal_radius_m: 0.55
+    goal_timeout_sec: 90.0
+    range_jump_threshold_m: 0.55
+    range_jump_neighbor_gap: 4
+    jump_goal_weight: 3.0
+    publish_markers: true

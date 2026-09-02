@@ -163,6 +163,20 @@ source /home/aleafofwutong/sentry_ws/install/setup.bash
 ros2 run teleop_twist_keyboard teleop_twist_keyboard
 ```
 
+### 未知地图自主探索
+
+在没有预制全图的情况下，可让 SLAM Toolbox、Nav2 和 frontier explorer 同时运行。探索器只使用实时 `/map`、`/scan` 和 TF：已知自由区与未知区的边界被提取为 frontier，激光相邻束的距离跳变作为候选点排序依据；目标点会向已知自由区内缩进，并通过现有 `/navigate_to_pose` action 发送，因此和 RViz 的 **Nav2 Goal** 工具共用同一导航接口。雷达回波由 SLAM 建图为占据栅格，实时地图之外的区域保持未知，机器狗不会预先读取房间全图。
+
+```bash
+source /opt/ros/humble/setup.bash
+source /home/aleafofwutong/sentry_ws/install/setup.bash
+ros2 launch sentry_bringup bringup.launch.py \
+  mode:=mapping explore:=true platform:=sim simulator:=planar \
+  use_rviz:=true max_runtime_sec:=1200.0
+```
+
+RViz 中的 `/exploration/markers` 会显示 frontier（绿色）、当前候选目标（黄色）和距离跳变点（蓝色）。目标点始终位于已知自由栅格，并与当前未知 frontier 保持 `frontier_clearance_m`（默认 0.25 m）的最小距离；若初始已知区域太小，无法满足 `min_goal_distance_m`，会选择仍满足 frontier 安全距离的最远短步目标，避免探索启动死锁。实机可根据底盘 footprint 增大该参数；若已知自由区无法容纳该距离，节点会等待而不会发送贴 frontier 目标。探索器到达或放弃一个目标后会重新读取地图并选择下一组候选点；可在 `src/sentry_navigation/config/exploration.yaml` 调整 frontier 最小尺寸、终点安全距离、目标内缩距离、障碍物安全距离和每个 frontier 的采样数量。`explore:=true` 仅支持 `mode:=mapping`，不会在 navigation 模式加载或依赖预制地图。
+
 ### 安全保存地图
 
 保存工具拒绝路径穿越、覆盖现有文件和低于 10 GiB 的磁盘空间：

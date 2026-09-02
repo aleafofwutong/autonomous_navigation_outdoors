@@ -16,6 +16,7 @@ install(DIRECTORY
 
 install(PROGRAMS
   scripts/filter_route.py
+  scripts/frontier_explorer.py
   scripts/map_marker_publisher.py
   scripts/robust_path_filter_node.py
   scripts/safe_save_map.py
@@ -41,6 +42,10 @@ if(BUILD_TESTING)
   ament_add_pytest_test(
     test_navigation_behavior_trees
     test/test_navigation_behavior_trees.py
+  )
+  ament_add_pytest_test(
+    test_frontier_explorer
+    test/test_frontier_explorer.py
   )
 endif()
 

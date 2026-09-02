@@ -42,6 +42,13 @@ def _launch_setup(context):
             "Invalid mode {!r}; expected 'mapping' or 'navigation'.".format(mode)
         )
 
+    explore_value = LaunchConfiguration('explore').perform(context).strip().lower()
+    if explore_value not in ('true', 'false'):
+        raise RuntimeError("explore must be true or false")
+    explore = explore_value == 'true'
+    if explore and mode != 'mapping':
+        raise RuntimeError("explore is only supported in mapping mode")
+
     map_path = Path(LaunchConfiguration('map').perform(context)).expanduser()
     auto_initial_pose = LaunchConfiguration('auto_initial_pose').perform(context).lower()
     if auto_initial_pose not in ('true', 'false'):
@@ -151,6 +158,40 @@ def _launch_setup(context):
                 }.items(),
             )
         )
+        if explore:
+            navigation_arguments = {
+                'params_file': params_file,
+                'use_sim_time': use_sim_time,
+                'autostart': 'true',
+                'use_composition': 'False',
+                'log_level': log_level,
+            }
+            actions.append(
+                IncludeLaunchDescription(
+                    PythonLaunchDescriptionSource(
+                        str(nav2_share / 'launch' / 'navigation_launch.py')
+                    ),
+                    launch_arguments=navigation_arguments.items(),
+                )
+            )
+            actions.append(
+                TimerAction(
+                    period=6.0,
+                    actions=[
+                        Node(
+                            package='sentry_navigation',
+                            executable='frontier_explorer.py',
+                            name='frontier_explorer',
+                            output='screen',
+                            parameters=[
+                                LaunchConfiguration('exploration_params'),
+                                {'use_sim_time': use_sim_time},
+                            ],
+                            arguments=['--ros-args', '--log-level', log_level],
+                        )
+                    ],
+                )
+            )
     else:
         common_arguments = {
             'params_file': params_file,
@@ -278,6 +319,7 @@ def generate_launch_description():
         'trajectory_filter_params': (
             navigation_share / 'config' / 'trajectory_filter.yaml'
         ),
+        'exploration_params': navigation_share / 'config' / 'exploration.yaml',
         'rviz_config': description_share / 'rviz' / 'sentry.rviz',
     }
 
@@ -285,6 +327,9 @@ def generate_launch_description():
         DeclareLaunchArgument(
             'mode', default_value='navigation',
             description="Operating mode: 'mapping' or 'navigation'."),
+        DeclareLaunchArgument(
+            'explore', default_value='false',
+            description='Autonomously visit frontiers while mapping.'),
         DeclareLaunchArgument(
             'map', default_value=str(defaults['map']),
             description='Absolute map YAML path used in navigation mode.'),
@@ -307,6 +352,9 @@ def generate_launch_description():
             'trajectory_filter_params',
             default_value=str(defaults['trajectory_filter_params']),
             description='Robust path-filter parameter file.'),
+        DeclareLaunchArgument(
+            'exploration_params', default_value=str(defaults['exploration_params']),
+            description='Frontier explorer parameter file.'),
         DeclareLaunchArgument(
             'use_trajectory_filter', default_value='false',
             description='Publish collision-checked /plan_filtered for preview.'),
