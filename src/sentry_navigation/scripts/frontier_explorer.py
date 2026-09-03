@@ -28,8 +28,7 @@ from rclpy.qos import (
 from rclpy.time import Time
 from sensor_msgs.msg import LaserScan
 from tf2_ros import Buffer, TransformException, TransformListener
-from visualization_msgs.msg import Marker, MarkerArray
-
+from visualization_msgs.msg import Marker, MarkerArray 
 
 Cell = Tuple[int, int]
 Point2 = Tuple[float, float]
