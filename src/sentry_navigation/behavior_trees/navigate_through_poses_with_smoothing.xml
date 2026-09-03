@@ -6,6 +6,12 @@
   <BehaviorTree ID="MainTree">
     <RecoveryNode number_of_retries="6" name="NavigateRecovery">
       <PipelineSequence name="NavigateWithReplanningAndSmoothing">
+        <PlannerSelector selected_planner="{selected_planner}"
+                         default_planner="GridBased"
+                         topic_name="/planner_selector"/>
+        <ControllerSelector selected_controller="{selected_controller}"
+                            default_controller="FollowPath"
+                            topic_name="/controller_selector"/>
         <RateController hz="0.333">
           <RecoveryNode number_of_retries="1" name="ComputeAndSmoothPathThroughPoses">
             <Sequence name="PlanAndSmoothPath">
@@ -13,7 +19,7 @@
                 <RemovePassedGoals input_goals="{goals}" output_goals="{goals}" radius="0.7"/>
                 <ComputePathThroughPoses goals="{goals}"
                                          path="{raw_path}"
-                                         planner_id="GridBased"/>
+                                         planner_id="{selected_planner}"/>
               </ReactiveSequence>
               <SmoothPath unsmoothed_path="{raw_path}"
                           smoothed_path="{path}"
@@ -26,7 +32,7 @@
           </RecoveryNode>
         </RateController>
         <RecoveryNode number_of_retries="1" name="FollowPath">
-          <FollowPath path="{path}" controller_id="FollowPath"/>
+          <FollowPath path="{path}" controller_id="{selected_controller}"/>
           <ClearEntireCostmap name="ClearLocalCostmap-Context"
                               service_name="local_costmap/clear_entirely_local_costmap"/>
         </RecoveryNode>

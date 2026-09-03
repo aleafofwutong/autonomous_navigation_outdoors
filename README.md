@@ -31,9 +31,9 @@ base_footprint → base_link
 
 TF 所有权不能重复：mapping 由 SLAM Toolbox 发布 `map → odom`；navigation 由 AMCL 发布；仿真器或真实底盘发布 `odom → base_footprint`。
 
-导航控制使用 Nav2 MPPI 的 `DiffDrive` 模型；当前采用 `batch_size=600`、22 个预测步、2 次迭代，并关闭轨迹可视化。相较原来的 5 次迭代，这组参数降低了每个控制周期的轨迹计算量，同时把预测视野从 2.0 秒延长至 2.2 秒。默认直接执行 NavFn 的碰撞安全路径，避免 `SimpleSmoother` 在障碍物附近切弯；需要对比时可追加 `use_path_smoothing:=true`。3D 点云 `/lidar/points` 只进入局部 `VoxelLayer` 做近场避障；`/scan` 仍由点云切片生成，供 SLAM Toolbox、AMCL 和地图匹配使用。
+导航控制默认使用 Nav2 MPPI 的 `DiffDrive` 模型；当前采用 `batch_size=600`、22 个预测步、2 次迭代，并关闭轨迹可视化。Nav2 同时预加载 MPPI、Regulated Pure Pursuit（RPP）和 DWB 三种局部规划器，以及 NavFn、Theta* 和 Smac 2D 三种全局规划器。行为树中的 selector 通过 `/controller_selector` 和 `/planner_selector` 接收控制面板选择，因此不需要重启 Nav2 才能切换算法。3D 点云 `/lidar/points` 只进入局部 `VoxelLayer` 做近场避障；`/scan` 仍由点云切片生成，供 SLAM Toolbox、AMCL 和地图匹配使用。
 
-### 局部规划器调参面板
+### 局部 / 全局规划器调参面板
 
 先启动 Nav2，再在另一个终端打开运行时调参面板：
 
@@ -43,7 +43,7 @@ source /home/aleafofwutong/sentry_ws/install/setup.bash
 ros2 run sentry_navigation local_planner_tuner.py
 ```
 
-面板连接 `/controller_server`，提供 MPPI 预算、速度、采样噪声、障碍代价、路径代价和进展检查等 23 个参数。每行同时显示可编辑当前值、常用值以及参考最小/最大值；“中断并重启后应用”会先停止当前 FollowPath，再执行 controller_server 的 cleanup、参数写入、configure 和 activate，因此采样批量、预测步数等静态参数也能应用，且会恢复原来的生命周期状态。若仍有参数被节点拒绝，面板会保留这些参数为待应用并显示拒绝原因。右上角实时计算预测时域和每周期采样量，超过 40000 时会提示高计算负载。运行时修改不会写回 `params.yaml`，重启 Nav2 即恢复版本库中的默认值。
+面板连接 `/controller_server` 和 `/planner_server`。局部页签可选择 MPPI、RPP、DWB，全局页签可选择 NavFn、Theta*、Smac 2D；每种算法的参数表均显示当前值、常用值以及参考最小/最大值。选择只发布 selector 消息，参数修改则先停止对应 server，再执行 cleanup、参数写入、configure 和 activate；同时修改两类参数时两个 server 串行重启，完成后恢复各自原来的生命周期状态。若节点拒绝某个参数，面板会保留该项为待应用并显示拒绝原因。右上角在选择 MPPI 时实时计算预测时域和每周期采样量，超过 40000 时提示高计算负载。运行时修改不会写回 `params.yaml`，重启 Nav2 即恢复版本库中的默认值。
 
 ## 资源安全默认值
 
@@ -64,6 +64,11 @@ ros2 run sentry_navigation local_planner_tuner.py
 ```bash
 sudo apt-get install --no-install-recommends \
   ros-humble-pointcloud-to-laserscan \
+  ros-humble-nav2-mppi-controller \
+  ros-humble-nav2-regulated-pure-pursuit-controller \
+  ros-humble-nav2-dwb-controller \
+  ros-humble-nav2-smac-planner \
+  ros-humble-nav2-theta-star-planner \
   ros-humble-gazebo-ros2-control \
   ros-humble-ros2-controllers
 ```

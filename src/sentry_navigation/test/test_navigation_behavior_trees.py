@@ -31,6 +31,10 @@ class NavigationBehaviorTreesTest(unittest.TestCase):
         )
         self.assertEqual(len(followers), 1)
         self.assertEqual(followers[0].attrib["path"], "{path}")
+        self.assertEqual(planners[0].attrib["planner_id"], "{selected_planner}")
+        self.assertEqual(followers[0].attrib["controller_id"], "{selected_controller}")
+        self.assertEqual(len(root.findall(".//PlannerSelector")), 1)
+        self.assertEqual(len(root.findall(".//ControllerSelector")), 1)
 
     def test_navigate_to_pose_executes_smoothed_path(self):
         self._assert_smoothing_pipeline(
@@ -73,6 +77,22 @@ class NavigationBehaviorTreesTest(unittest.TestCase):
         self.assertGreaterEqual(
             controller["progress_checker"]["movement_time_allowance"], 15.0
         )
+
+    def test_all_configured_plugins_have_bt_selectable_ids(self):
+        parameters = yaml.safe_load(NAV2_PARAMS.read_text(encoding="utf-8"))
+        controller = parameters["controller_server"]["ros__parameters"]
+        planner = parameters["planner_server"]["ros__parameters"]
+        self.assertEqual(controller["controller_plugins"], ["FollowPath", "RPP", "DWB"])
+        self.assertEqual(planner["planner_plugins"], ["GridBased", "ThetaStar", "Smac2D"])
+        for filename in (
+            "navigate_to_pose_with_smoothing.xml",
+            "navigate_to_pose_with_selectors.xml",
+            "navigate_through_poses_with_smoothing.xml",
+            "navigate_through_poses_with_selectors.xml",
+        ):
+            root = ET.parse(BEHAVIOR_TREE_DIRECTORY / filename).getroot()
+            self.assertEqual(len(root.findall(".//PlannerSelector")), 1)
+            self.assertEqual(len(root.findall(".//ControllerSelector")), 1)
 
 
 if __name__ == "__main__":

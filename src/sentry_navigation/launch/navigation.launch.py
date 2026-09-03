@@ -64,7 +64,6 @@ def _launch_setup(context):
             raise RuntimeError('Map YAML does not exist: {}'.format(map_path))
 
     nav2_share = Path(get_package_share_directory('nav2_bringup'))
-    bt_navigator_share = Path(get_package_share_directory('nav2_bt_navigator'))
     navigation_share = Path(get_package_share_directory('sentry_navigation'))
     use_sim_time = LaunchConfiguration('use_sim_time')
     use_path_smoothing = (
@@ -79,13 +78,12 @@ def _launch_setup(context):
             behavior_tree_dir / 'navigate_through_poses_with_smoothing.xml'
         )
     else:
-        behavior_tree_dir = bt_navigator_share / 'behavior_trees'
-        nav_to_pose_bt = (
-            behavior_tree_dir / 'navigate_to_pose_w_replanning_and_recovery.xml'
-        )
+        # Keep the standard recovery behavior while using the same runtime
+        # planner/controller selectors as the smoothed tree.
+        behavior_tree_dir = navigation_share / 'behavior_trees'
+        nav_to_pose_bt = behavior_tree_dir / 'navigate_to_pose_with_selectors.xml'
         nav_through_poses_bt = (
-            behavior_tree_dir
-            / 'navigate_through_poses_w_replanning_and_recovery.xml'
+            behavior_tree_dir / 'navigate_through_poses_with_selectors.xml'
         )
     navigation_param_rewrites = {
         'use_sim_time': use_sim_time,
