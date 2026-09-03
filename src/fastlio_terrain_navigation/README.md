@@ -73,6 +73,7 @@ The supplied RViz layout contains switchable displays for:
 | Nav2 planar path | `/plan` |
 | Terrain z/roll/pitch projected path | `/terrain_path_3d` |
 | MPPI candidate trajectories | `/trajectories` |
+| Safe frontier staging cells | `/terrain_explorer/frontiers` |
 
 Slope, roughness and step use the point cloud `intensity` channel for color,
 while every point remains at its measured 3D elevation.
@@ -121,6 +122,17 @@ For plugin parameter changes that Nav2 reports as startup-only, cancel the
 current goal, update `config/nav2_params.yaml`, and restart the Nav2 stack.
 TEB is intentionally not configured because it is not installed in the target
 ROS 2 Humble environment.
+
+Enable the independent exploration node in the demo (it is enabled by default):
+
+```bash
+ros2 launch fastlio_terrain_navigation terrain_demo.launch.py exploration:=true
+```
+
+It sends ordinary `NavigateToPose` goals to the same Nav2 action as RViz. The
+goal is always selected from known, non-lethal cells and is at least
+`frontier_clearance_m` (default 0.50 m) from the unknown boundary; an unseen
+map edge is never treated as a traversable target.
 
 ## Tests
 

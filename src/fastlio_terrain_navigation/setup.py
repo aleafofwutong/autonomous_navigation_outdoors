@@ -33,6 +33,7 @@ setup(
             'terrain_mapper = fastlio_terrain_navigation.terrain_mapper:main',
             'terrain_path_projector = fastlio_terrain_navigation.terrain_path_projector:main',
             'terrain_simulator = fastlio_terrain_navigation.terrain_simulator:main',
+            'terrain_explorer = fastlio_terrain_navigation.terrain_explorer:main',
         ],
     },
 )

@@ -12,6 +12,7 @@ def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument('rviz', default_value='true'),
         DeclareLaunchArgument('start_nav2', default_value='true'),
+        DeclareLaunchArgument('exploration', default_value='true'),
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(
                 package_share + '/launch/terrain_navigation.launch.py'
@@ -21,7 +22,7 @@ def generate_launch_description():
                 'use_sim_time': 'false',
                 'rviz': LaunchConfiguration('rviz'),
                 'start_nav2': LaunchConfiguration('start_nav2'),
+                'exploration': LaunchConfiguration('exploration'),
             }.items(),
         ),
     ])
-

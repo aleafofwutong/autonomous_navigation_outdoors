@@ -20,6 +20,7 @@ def generate_launch_description():
     simulation = LaunchConfiguration('simulation')
     start_nav2 = LaunchConfiguration('start_nav2')
     start_rviz = LaunchConfiguration('rviz')
+    exploration = LaunchConfiguration('exploration')
     robot_description = ParameterValue(
         Command(['xacro ', xacro_file]), value_type=str
     )
@@ -29,6 +30,7 @@ def generate_launch_description():
         DeclareLaunchArgument('simulation', default_value='false'),
         DeclareLaunchArgument('start_nav2', default_value='true'),
         DeclareLaunchArgument('rviz', default_value='true'),
+        DeclareLaunchArgument('exploration', default_value='false'),
         DeclareLaunchArgument('mapper_params', default_value=mapper_params),
         DeclareLaunchArgument('nav2_params', default_value=nav2_params),
         Node(
@@ -73,6 +75,14 @@ def generate_launch_description():
             output='screen',
             parameters=[{'use_sim_time': use_sim_time}],
         ),
+        Node(
+            package='fastlio_terrain_navigation',
+            executable='terrain_explorer',
+            name='terrain_explorer',
+            output='screen',
+            condition=IfCondition(exploration),
+            parameters=[{'use_sim_time': use_sim_time}],
+        ),
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(
                 package_share + '/launch/nav2_stack.launch.py'
@@ -93,4 +103,3 @@ def generate_launch_description():
             parameters=[{'use_sim_time': use_sim_time}],
         ),
     ])
-

@@ -369,15 +369,15 @@ Visualization Manager:
             Value: /terrain_path_3d
           Value: true
         - Class: rviz_default_plugins/MarkerArray
-          Enabled: false
-          Name: MPPI Sampled Trajectories
+          Enabled: true
+          Name: Safe Frontier Staging Cells
           Namespaces: {}
           Topic:
             Depth: 1
             Durability Policy: Volatile
             History Policy: Keep Last
             Reliability Policy: Reliable
-            Value: /trajectories
+            Value: /terrain_explorer/frontiers
           Value: true
         - Alpha: 0.35
           Class: rviz_default_plugins/Map
