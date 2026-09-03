@@ -13,6 +13,7 @@ frontier_explorer:
     min_goal_distance_m: 0.65
     fallback_goal_distance_m: 0.25
     max_goal_distance_m: 5.0
+    max_navigation_leg_m: 2.5
     max_frontier_clusters: 12
     max_candidates_per_cluster: 8
     goal_inset_m: 0.9

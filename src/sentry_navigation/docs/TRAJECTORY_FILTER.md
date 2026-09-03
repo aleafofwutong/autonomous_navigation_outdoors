@@ -1,10 +1,13 @@
 # Navigation path smoothing and robust trajectory filtering
 
-## Executed Nav2 path smoothing
+## Optional Nav2 path smoothing
 
-Navigation uses a collision-checked Nav2 `SimpleSmoother` by default. Both the
-single-goal and through-poses behavior trees run this pipeline after every
-global replan:
+Navigation executes NavFn's collision-safe path without additional smoothing
+by default. Exploration targets often sit near the current free/unknown
+boundary, and smoothing a valid grid path can cut a corner into the inflated
+costmap. Set `use_path_smoothing:=true` to enable the collision-checked Nav2
+`SimpleSmoother` pipeline for comparison. When enabled, both the single-goal
+and through-poses behavior trees run this pipeline after every global replan:
 
 1. NavFn computes the shortest feasible global path.
 2. `SimpleSmoother` removes grid stair steps while retaining the planned path.
@@ -13,8 +16,7 @@ global replan:
 4. Only the accepted smoothed path is passed to the MPPI controller.
 
 Smoothing is limited to 0.15 seconds per replan. Dynamic obstacle avoidance
-remains in MPPI and the 5 Hz local voxel costmap. Set
-`use_path_smoothing:=false` to compare against Nav2's unsmoothed default path.
+remains in MPPI and the 5 Hz local voxel costmap.
 
 The separate robust filter described below remains an optional diagnostics and
 preview tool; it is not used as the controller input.

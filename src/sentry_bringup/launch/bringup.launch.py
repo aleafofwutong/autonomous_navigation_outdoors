@@ -256,7 +256,7 @@ def generate_launch_description():
         DeclareLaunchArgument('use_rviz', default_value='true'),
         DeclareLaunchArgument('use_camera', default_value='false'),
         DeclareLaunchArgument('use_trajectory_filter', default_value='false'),
-        DeclareLaunchArgument('use_path_smoothing', default_value='true'),
+        DeclareLaunchArgument('use_path_smoothing', default_value='false'),
         DeclareLaunchArgument('lidar_rate_hz', default_value='4.0'),
         DeclareLaunchArgument('lidar_horizontal_samples', default_value='240'),
         DeclareLaunchArgument('lidar_vertical_samples', default_value='12'),

@@ -50,6 +50,30 @@ class NavigationBehaviorTreesTest(unittest.TestCase):
         self.assertIn("default_nav_to_pose_bt_xml", navigator_parameters)
         self.assertIn("default_nav_through_poses_bt_xml", navigator_parameters)
 
+    def test_mppi_budget_and_clearance_are_bounded(self):
+        parameters = yaml.safe_load(NAV2_PARAMS.read_text(encoding="utf-8"))
+        controller = parameters["controller_server"]["ros__parameters"]
+        mppi = controller["FollowPath"]
+
+        prediction_horizon = mppi["time_steps"] * mppi["model_dt"]
+        samples_per_cycle = (
+            mppi["time_steps"]
+            * mppi["batch_size"]
+            * mppi["iteration_count"]
+        )
+        self.assertGreaterEqual(prediction_horizon, 2.2)
+        self.assertLessEqual(samples_per_cycle, 40000)
+        self.assertGreaterEqual(
+            mppi["ObstaclesCritic.collision_margin_distance"], 0.10
+        )
+        self.assertLessEqual(
+            controller["progress_checker"]["required_movement_radius"],
+            controller["general_goal_checker"]["xy_goal_tolerance"],
+        )
+        self.assertGreaterEqual(
+            controller["progress_checker"]["movement_time_allowance"], 15.0
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

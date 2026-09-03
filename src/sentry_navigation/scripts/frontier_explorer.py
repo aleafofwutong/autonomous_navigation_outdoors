@@ -118,6 +118,29 @@ def _map_point(grid: OccupancyGrid, cell: Cell) -> Point2:
     )
 
 
+def _map_cell(grid: OccupancyGrid, point: Point2) -> Optional[Cell]:
+    """Convert a world point back into the current occupancy-grid cell."""
+    resolution = float(grid.info.resolution)
+    if resolution <= 0.0:
+        return None
+    orientation = grid.info.origin.orientation
+    yaw = math.atan2(
+        2.0 * orientation.w * orientation.z,
+        1.0 - 2.0 * orientation.z * orientation.z,
+    )
+    dx = point[0] - grid.info.origin.position.x
+    dy = point[1] - grid.info.origin.position.y
+    cos_yaw = math.cos(yaw)
+    sin_yaw = math.sin(yaw)
+    cell = (
+        math.floor((cos_yaw * dx + sin_yaw * dy) / resolution),
+        math.floor((-sin_yaw * dx + cos_yaw * dy) / resolution),
+    )
+    if not (0 <= cell[0] < grid.info.width and 0 <= cell[1] < grid.info.height):
+        return None
+    return cell
+
+
 def frontier_candidates(
     grid: OccupancyGrid,
     min_cluster_size: int = 5,
@@ -416,6 +439,87 @@ def candidate_has_obstacle_nearby(
     return False
 
 
+def point_has_obstacle_nearby(
+    grid: OccupancyGrid,
+    point: Point2,
+    clearance_m: float,
+    occupied_threshold: int = 65,
+) -> bool:
+    """Recheck a world-frame goal against the latest resized SLAM map."""
+    cell = _map_cell(grid, point)
+    return cell is not None and candidate_has_obstacle_nearby(
+        grid, cell, clearance_m, occupied_threshold
+    )
+
+
+def staging_candidate(
+    grid: OccupancyGrid,
+    start: Point2,
+    target: FrontierCandidate,
+    max_leg_m: float,
+    free_threshold: int = 50,
+    obstacle_clearance_m: float = 0.0,
+    occupied_threshold: int = 65,
+    frontier_cells: Optional[Set[Cell]] = None,
+    frontier_clearance_m: float = 0.0,
+) -> Optional[FrontierCandidate]:
+    """Shorten a distant frontier goal along reachable, known free cells."""
+    if max_leg_m <= 0.0 or math.hypot(target.x - start[0], target.y - start[1]) <= max_leg_m:
+        return target
+    start_cell = _map_cell(grid, start)
+    if start_cell is None:
+        return None
+    width = int(grid.info.width)
+    height = int(grid.info.height)
+    blocked = _obstacle_clearance_cells(
+        grid, obstacle_clearance_m, occupied_threshold
+    )
+    blocked.discard(start_cell)
+    frontier_blocked = _frontier_clearance_cells(
+        grid, frontier_cells or set(), frontier_clearance_m
+    )
+
+    parents: Dict[Cell, Optional[Cell]] = {start_cell: None}
+    pending = deque([start_cell])
+    while pending and target.cell not in parents:
+        cell = pending.popleft()
+        for neighbor in _neighbors(cell, width, height):
+            if neighbor in parents or neighbor in blocked:
+                continue
+            index = _cell_index(neighbor, width)
+            if index >= len(grid.data) or not (
+                0 <= grid.data[index] < free_threshold
+            ):
+                continue
+            parents[neighbor] = cell
+            pending.append(neighbor)
+    if target.cell not in parents:
+        return None
+
+    path = []
+    cell: Optional[Cell] = target.cell
+    while cell is not None:
+        path.append(cell)
+        cell = parents[cell]
+    path.reverse()
+
+    resolution = float(grid.info.resolution)
+    travelled = 0.0
+    selected: Optional[Cell] = None
+    for previous, cell in zip(path, path[1:]):
+        travelled += resolution * math.hypot(
+            cell[0] - previous[0], cell[1] - previous[1]
+        )
+        if travelled > max_leg_m:
+            break
+        if cell not in frontier_blocked:
+            selected = cell
+    if selected is None:
+        return None
+    x, y = _map_point(grid, selected)
+    return FrontierCandidate(x, y, target.size, selected)
+
+
 def _transform_xy(transform, point: Point2) -> Point2:
     """Apply a TF transform to a planar point without a geometry-msg helper."""
     translation = transform.transform.translation
@@ -428,6 +532,11 @@ def _transform_xy(transform, point: Point2) -> Point2:
     tx += 2.0 * (qx * qy - qz * qw) * y
     ty += (1.0 - 2.0 * (qx * qx + qz * qz)) * y
     return translation.x + tx, translation.y + ty
+
+
+def approach_yaw(start: Point2, goal: Point2) -> float:
+    """Orient a frontier goal along the direct approach direction."""
+    return math.atan2(goal[1] - start[1], goal[0] - start[0])
 
 
 class FrontierExplorer(Node):
@@ -445,6 +554,7 @@ class FrontierExplorer(Node):
         self.declare_parameter('min_goal_distance_m', 0.65)
         self.declare_parameter('fallback_goal_distance_m', 0.25)
         self.declare_parameter('max_goal_distance_m', 5.0)
+        self.declare_parameter('max_navigation_leg_m', 2.5)
         self.declare_parameter('max_frontier_clusters', 12)
         self.declare_parameter('max_candidates_per_cluster', 8)
         self.declare_parameter('goal_inset_m', 0.9)
@@ -491,6 +601,7 @@ class FrontierExplorer(Node):
         self.frontier_cells: Set[Cell] = set()
         self.jump_points: List[Point2] = []
         self.goal_handle = None
+        self.goal_cancel_pending = False
         self.goal_request_pending = False
         self.active_goal_point: Optional[Point2] = None
         self.goal_started_at = 0.0
@@ -707,16 +818,30 @@ class FrontierExplorer(Node):
         if self.latest_map is None:
             return
         if self.goal_handle is not None or self.goal_request_pending:
-            if self.goal_handle is not None and (
-                time.monotonic() - self.goal_started_at
-                > float(self.get_parameter('goal_timeout_sec').value)
-            ):
-                self.get_logger().warning('exploration goal timed out; canceling')
-                self.goal_handle.cancel_goal_async()
-                if self.active_goal_point is not None:
-                    self.visited_goals.append(self.active_goal_point)
-                self.goal_handle = None
-                self.active_goal_point = None
+            if self.goal_handle is not None and not self.goal_cancel_pending:
+                obstacle_radius = (
+                    float(self.get_parameter('robot_radius_m').value)
+                    + float(self.get_parameter('obstacle_margin_m').value)
+                )
+                if (
+                    self.active_goal_point is not None
+                    and point_has_obstacle_nearby(
+                        self.latest_map,
+                        self.active_goal_point,
+                        obstacle_radius,
+                        int(self.get_parameter('occupied_threshold').value),
+                    )
+                ):
+                    self._cancel_active_goal(
+                        'active frontier goal became unsafe; canceling'
+                    )
+                elif (
+                    time.monotonic() - self.goal_started_at
+                    > float(self.get_parameter('goal_timeout_sec').value)
+                ):
+                    self._cancel_active_goal(
+                        'exploration goal timed out; canceling'
+                    )
             return
         pose = self._robot_pose()
         if pose is None:
@@ -758,9 +883,46 @@ class FrontierExplorer(Node):
                 )
                 self.last_no_frontier_log = now
             return
-        self._send_goal(ranked[0])
+        obstacle_radius = (
+            float(self.get_parameter('robot_radius_m').value)
+            + float(self.get_parameter('obstacle_margin_m').value)
+        )
+        navigation_candidate = None
+        frontier_target = None
+        for candidate in ranked:
+            staged = staging_candidate(
+                self.latest_map,
+                pose,
+                candidate,
+                float(self.get_parameter('max_navigation_leg_m').value),
+                int(self.get_parameter('free_threshold').value),
+                obstacle_radius,
+                int(self.get_parameter('occupied_threshold').value),
+                frontier_cells,
+                float(self.get_parameter('frontier_clearance_m').value),
+            )
+            if staged is not None:
+                navigation_candidate = staged
+                frontier_target = candidate
+                break
+        if navigation_candidate is None:
+            self.get_logger().info('no known-free route to a frontier candidate yet')
+            return
+        if navigation_candidate.cell != frontier_target.cell:
+            self.get_logger().info(
+                'staging long frontier goal: leg=%.2f final_x=%.2f final_y=%.2f'
+                % (
+                    math.hypot(
+                        navigation_candidate.x - pose[0],
+                        navigation_candidate.y - pose[1],
+                    ),
+                    frontier_target.x,
+                    frontier_target.y,
+                )
+            )
+        self._send_goal(navigation_candidate, pose)
 
-    def _send_goal(self, candidate: FrontierCandidate):
+    def _send_goal(self, candidate: FrontierCandidate, pose: Point2):
         if not self.action_client.server_is_ready():
             now = time.monotonic()
             if now - self.last_server_log > 10.0:
@@ -774,7 +936,9 @@ class FrontierExplorer(Node):
         goal.pose.header.stamp = self.get_clock().now().to_msg()
         goal.pose.pose.position.x = candidate.x
         goal.pose.pose.position.y = candidate.y
-        goal.pose.pose.orientation.w = 1.0
+        yaw = approach_yaw(pose, (candidate.x, candidate.y))
+        goal.pose.pose.orientation.z = math.sin(0.5 * yaw)
+        goal.pose.pose.orientation.w = math.cos(0.5 * yaw)
         self.active_goal_point = (candidate.x, candidate.y)
         self.goal_request_pending = True
         future = self.action_client.send_goal_async(
@@ -782,12 +946,30 @@ class FrontierExplorer(Node):
         )
         future.add_done_callback(self._goal_response_callback)
         self.get_logger().info(
-            'exploring frontier: x=%.2f y=%.2f size=%d'
-            % (candidate.x, candidate.y, candidate.size)
+            'exploring frontier: x=%.2f y=%.2f yaw=%.2f size=%d'
+            % (candidate.x, candidate.y, yaw, candidate.size)
         )
+
+    def _cancel_active_goal(self, reason: str):
+        self.get_logger().warning(reason)
+        self.goal_cancel_pending = True
+        future = self.goal_handle.cancel_goal_async()
+        future.add_done_callback(self._cancel_response_callback)
+
+    def _cancel_response_callback(self, future):
+        try:
+            response = future.result()
+        except Exception as error:
+            self.get_logger().warning('goal cancellation failed: %s' % error)
+            self.goal_cancel_pending = False
+            return
+        if not response.goals_canceling:
+            self.get_logger().warning('Nav2 did not accept goal cancellation')
+            self.goal_cancel_pending = False
 
     def _goal_response_callback(self, future):
         self.goal_request_pending = False
+        self.goal_cancel_pending = False
         try:
             goal_handle = future.result()
         except Exception as error:
@@ -815,6 +997,7 @@ class FrontierExplorer(Node):
             self.get_logger().warning('frontier goal finished with status %d' % status)
         if self.active_goal_point is not None:
             self.visited_goals.append(self.active_goal_point)
+        self.goal_cancel_pending = False
         self.goal_handle = None
         self.active_goal_point = None
 

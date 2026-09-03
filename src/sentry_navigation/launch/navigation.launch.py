@@ -359,7 +359,7 @@ def generate_launch_description():
             'use_trajectory_filter', default_value='false',
             description='Publish collision-checked /plan_filtered for preview.'),
         DeclareLaunchArgument(
-            'use_path_smoothing', default_value='true',
+            'use_path_smoothing', default_value='false',
             description='Execute collision-checked smoothed paths in Nav2.'),
         DeclareLaunchArgument(
             'rviz_config', default_value=str(defaults['rviz_config']),

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Unit tests for occupancy-grid frontier extraction."""
 
+import math
 from pathlib import Path
 import sys
 
@@ -10,11 +11,16 @@ SCRIPT_DIRECTORY = Path(__file__).resolve().parents[1] / "scripts"
 sys.path.insert(0, str(SCRIPT_DIRECTORY))
 
 from frontier_explorer import (  # noqa: E402
+    FrontierCandidate,
     _frontier_clearance_cells,
     _inset_goal_cell,
+    _map_cell,
+    approach_yaw,
     candidate_has_obstacle_nearby,
     find_frontier_cells,
     frontier_candidates,
+    point_has_obstacle_nearby,
+    staging_candidate,
 )
 
 
@@ -67,6 +73,16 @@ def test_obstacle_clearance_rejects_nearby_goal():
     assert not candidate_has_obstacle_nearby(grid, (6, 5), 0.15)
 
 
+def test_world_point_is_rechecked_against_latest_obstacles():
+    grid = _grid()
+    grid.data[2 * grid.info.width + 2] = 100
+
+    point = (0.35, 0.35)
+    assert _map_cell(grid, point) == (3, 3)
+    assert point_has_obstacle_nearby(grid, point, 0.15)
+    assert not point_has_obstacle_nearby(grid, (0.75, 0.55), 0.15)
+
+
 def test_large_frontier_is_sampled_into_multiple_goals():
     grid = _grid(width=14, height=10)
     for y in range(2, 8):
@@ -82,6 +98,34 @@ def test_large_frontier_is_sampled_into_multiple_goals():
 
     assert len(candidates) == 4
     assert len({candidate.cell for candidate in candidates}) == 4
+
+
+def test_approach_yaw_points_from_robot_to_goal():
+    assert math.isclose(approach_yaw((0.0, 0.0), (0.0, -1.0)), -math.pi / 2.0)
+    assert math.isclose(approach_yaw((1.0, 1.0), (-1.0, 1.0)), math.pi)
+
+
+def test_distant_frontier_is_staged_in_known_safe_space():
+    grid = _grid(width=80, height=20)
+    grid.data = [0] * (grid.info.width * grid.info.height)
+    target = FrontierCandidate(7.05, 1.05, 100, (70, 10))
+    frontier_cells = {(79, y) for y in range(grid.info.height)}
+
+    staged = staging_candidate(
+        grid,
+        (0.55, 1.05),
+        target,
+        max_leg_m=2.5,
+        obstacle_clearance_m=0.2,
+        frontier_cells=frontier_cells,
+        frontier_clearance_m=0.25,
+    )
+
+    assert staged is not None
+    assert staged.cell != target.cell
+    assert math.hypot(staged.x - 0.55, staged.y - 1.05) <= 2.5
+    assert grid.data[staged.cell[1] * grid.info.width + staged.cell[0]] == 0
+    assert staged.cell not in _frontier_clearance_cells(grid, frontier_cells, 0.25)
 
 
 def test_goal_is_inset_until_obstacle_clearance_is_met():

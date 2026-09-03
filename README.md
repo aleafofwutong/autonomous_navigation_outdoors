@@ -31,7 +31,19 @@ base_footprint → base_link
 
 TF 所有权不能重复：mapping 由 SLAM Toolbox 发布 `map → odom`；navigation 由 AMCL 发布；仿真器或真实底盘发布 `odom → base_footprint`。
 
-导航控制使用 Nav2 MPPI 的 `DiffDrive` 模型；当前采用 `batch_size=512`、20 个预测步、1 次迭代，并关闭轨迹可视化，以控制桌面机或嵌入式 CPU/内存开销。3D 点云 `/lidar/points` 只进入局部 `VoxelLayer` 做近场避障；`/scan` 仍由点云切片生成，供 SLAM Toolbox、AMCL 和地图匹配使用。
+导航控制使用 Nav2 MPPI 的 `DiffDrive` 模型；当前采用 `batch_size=600`、22 个预测步、2 次迭代，并关闭轨迹可视化。相较原来的 5 次迭代，这组参数降低了每个控制周期的轨迹计算量，同时把预测视野从 2.0 秒延长至 2.2 秒。默认直接执行 NavFn 的碰撞安全路径，避免 `SimpleSmoother` 在障碍物附近切弯；需要对比时可追加 `use_path_smoothing:=true`。3D 点云 `/lidar/points` 只进入局部 `VoxelLayer` 做近场避障；`/scan` 仍由点云切片生成，供 SLAM Toolbox、AMCL 和地图匹配使用。
+
+### 局部规划器调参面板
+
+先启动 Nav2，再在另一个终端打开运行时调参面板：
+
+```bash
+source /opt/ros/humble/setup.bash
+source /home/aleafofwutong/sentry_ws/install/setup.bash
+ros2 run sentry_navigation local_planner_tuner.py
+```
+
+面板连接 `/controller_server`，提供 MPPI 预算、速度、采样噪声、障碍代价、路径代价和进展检查等 23 个参数。每行同时显示可编辑当前值、常用值以及参考最小/最大值；“中断并重启后应用”会先停止当前 FollowPath，再执行 controller_server 的 cleanup、参数写入、configure 和 activate，因此采样批量、预测步数等静态参数也能应用，且会恢复原来的生命周期状态。若仍有参数被节点拒绝，面板会保留这些参数为待应用并显示拒绝原因。右上角实时计算预测时域和每周期采样量，超过 40000 时会提示高计算负载。运行时修改不会写回 `params.yaml`，重启 Nav2 即恢复版本库中的默认值。
 
 ## 资源安全默认值
 
@@ -175,7 +187,7 @@ ros2 launch sentry_bringup bringup.launch.py \
   use_rviz:=true max_runtime_sec:=1200.0
 ```
 
-RViz 中的 `/exploration/markers` 会显示 frontier（绿色）、当前候选目标（黄色）和距离跳变点（蓝色）。目标点始终位于已知自由栅格，并与当前未知 frontier 保持 `frontier_clearance_m`（默认 0.25 m）的最小距离；若初始已知区域太小，无法满足 `min_goal_distance_m`，会选择仍满足 frontier 安全距离的最远短步目标，避免探索启动死锁。实机可根据底盘 footprint 增大该参数；若已知自由区无法容纳该距离，节点会等待而不会发送贴 frontier 目标。探索器到达或放弃一个目标后会重新读取地图并选择下一组候选点；可在 `src/sentry_navigation/config/exploration.yaml` 调整 frontier 最小尺寸、终点安全距离、目标内缩距离、障碍物安全距离和每个 frontier 的采样数量。`explore:=true` 仅支持 `mode:=mapping`，不会在 navigation 模式加载或依赖预制地图。
+RViz 中的 `/exploration/markers` 会显示 frontier（绿色）、当前候选目标（黄色）和距离跳变点（蓝色）。目标点始终位于已知自由栅格，并与当前未知 frontier 保持 `frontier_clearance_m`（默认 0.25 m）的最小距离；若初始已知区域太小，无法满足 `min_goal_distance_m`，会选择仍满足 frontier 安全距离的最远短步目标，避免探索启动死锁。实机可根据底盘 footprint 增大该参数；若已知自由区无法容纳该距离，节点会等待而不会发送贴 frontier 目标。超过 `max_navigation_leg_m`（默认 2.5 m）的远距离 frontier 会沿当前已知自由区拆成安全短航段，航段终点同样避开障碍膨胀区和未知边界。探索目标的朝向沿当前位姿到目标点的行进方向，避免短路径的终点角度与跟踪方向冲突；导航过程中若实时地图新确认的障碍进入目标安全半径，探索器会取消这个过时目标并重新选择，而不是让局部规划器持续恢复。探索器到达或放弃一个目标后会重新读取地图并选择下一组候选点；可在 `src/sentry_navigation/config/exploration.yaml` 调整 frontier 最小尺寸、终点安全距离、单航段长度、目标内缩距离、障碍物安全距离和每个 frontier 的采样数量。`explore:=true` 仅支持 `mode:=mapping`，不会在 navigation 模式加载或依赖预制地图。
 
 ### 安全保存地图
 
