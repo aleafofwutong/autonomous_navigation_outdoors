@@ -113,6 +113,28 @@ def test_unknown_map_edge_is_not_assumed_to_be_a_cliff():
     assert grid.cost[4, 3] == -1
 
 
+def test_robot_self_filter_hole_is_filled_from_ground_annulus():
+    grid = make_grid()
+    elevation = np.zeros((11, 11), dtype=np.float32)
+    grid.elevation[:] = elevation
+    grid.minimum[:] = elevation
+    grid.maximum[:] = elevation
+    grid.point_count[:] = 1
+    rows, columns = grid.world_to_cell(0.55, 0.55)
+    grid.elevation[rows, columns] = np.nan
+    grid.minimum[rows, columns] = np.inf
+    grid.maximum[rows, columns] = -np.inf
+    grid.point_count[rows, columns] = 0
+    grid.recompute_layers()
+
+    changed = grid.fill_robot_footprint(0.55, 0.55, 0.2)
+
+    assert changed > 0
+    row, column = grid.world_to_cell(0.55, 0.55)
+    assert grid.known[row, column]
+    assert grid.cost[row, column] < LETHAL_COST
+
+
 def test_voxel_downsample_returns_centroid():
     points = np.array([
         [0.01, 0.01, 0.01],

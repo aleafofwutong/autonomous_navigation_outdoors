@@ -190,6 +190,13 @@ class TerrainMapper(Node):
         self.downsampled_pub.publish(make_xyzi_cloud(header, sampled))
         if sampled.size:
             self.grid.update(sampled)
+        # The body/self-filter region is intentionally unobserved. Fill only
+        # the currently occupied footprint so it cannot become a false cliff.
+        self.grid.fill_robot_footprint(
+            float(self.sensor_position[0]),
+            float(self.sensor_position[1]),
+            float(self.get_parameter('self_filter_radius').value),
+        )
         self.cloud_count += 1
         publish_every = max(
             1, int(self.get_parameter('publish_every_n_clouds').value)

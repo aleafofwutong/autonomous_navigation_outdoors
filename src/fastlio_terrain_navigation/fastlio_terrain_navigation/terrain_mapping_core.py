@@ -1,6 +1,7 @@
 """Vectorized 2.5D elevation mapping and geometric traversability analysis."""
 
 from dataclasses import dataclass
+from collections import deque
 import math
 from typing import Dict
 
@@ -166,10 +167,59 @@ class ElevationGrid:
         self.recompute_layers()
         return int(np.count_nonzero(touched))
 
+    def fill_robot_footprint(self, x: float, y: float, radius: float):
+        """Fill the intentional self-filter hole under the robot footprint.
+
+        FAST-LIO clouds commonly contain no returns beneath the body. Treating
+        this hole as an enclosed negative obstacle makes the robot's own start
+        cell lethal. The ground height is interpolated from a narrow annulus
+        around the footprint, preserving the measured 2.5D surface.
+        """
+        if radius <= 0.0:
+            return 0
+        row_center, column_center = self.world_to_cell(x, y)
+        row_center = int(np.asarray(row_center))
+        column_center = int(np.asarray(column_center))
+        extent = int(math.ceil(radius / self.resolution)) + 2
+        row_start = max(0, row_center - extent)
+        row_end = min(self.height, row_center + extent + 1)
+        column_start = max(0, column_center - extent)
+        column_end = min(self.width, column_center + extent + 1)
+        rows, columns = np.indices((row_end - row_start, column_end - column_start))
+        rows = rows + row_start
+        columns = columns + column_start
+        center_x = self.origin_x + (columns + 0.5) * self.resolution
+        center_y = self.origin_y + (rows + 0.5) * self.resolution
+        distance = np.hypot(center_x - x, center_y - y)
+        inner = distance <= radius
+        annulus = (
+            (distance > radius)
+            & (distance <= radius + 2.5 * self.resolution)
+            & self.known[row_start:row_end, column_start:column_end]
+        )
+        samples = self.elevation[row_start:row_end, column_start:column_end][annulus]
+        if samples.size == 0:
+            return 0
+        target = self.elevation[row_start:row_end, column_start:column_end]
+        target_count = self.point_count[row_start:row_end, column_start:column_end]
+        target_min = self.minimum[row_start:row_end, column_start:column_end]
+        target_max = self.maximum[row_start:row_end, column_start:column_end]
+        fill = inner & (target_count == 0)
+        height = float(np.median(samples))
+        target[fill] = height
+        target_count[fill] = 1
+        target_min[fill] = height
+        target_max[fill] = height
+        changed = int(np.count_nonzero(fill))
+        if changed:
+            self.recompute_layers()
+        return changed
+
     def recompute_layers(self):
         known = self.known & np.isfinite(self.elevation)
         elevation = self.elevation
         shape = elevation.shape
+        grid_height, grid_width = shape
         gradient_x_sum = np.zeros(shape, dtype=np.float32)
         gradient_y_sum = np.zeros(shape, dtype=np.float32)
         gradient_x_count = np.zeros(shape, dtype=np.uint8)
@@ -242,13 +292,42 @@ class ElevationGrid:
             cliff |= known & shifted_known & (
                 np.abs(shifted_height - elevation) > self.limits.max_step_height
             )
-        # Enclosed unobserved holes are negative obstacles. Unknown map boundaries
-        # are deliberately not marked, so mapping does not assume the full world.
+        # Enclosed unobserved holes are negative obstacles. First flood-fill
+        # unknown cells connected to the fixed map boundary; those are simply
+        # unobserved sensor coverage and must not be treated as cliffs.
+        unknown = ~known
+        boundary_unknown = np.zeros(shape, dtype=bool)
+        boundary_unknown[0, :] = unknown[0, :]
+        boundary_unknown[-1, :] |= unknown[-1, :]
+        boundary_unknown[:, 0] |= unknown[:, 0]
+        boundary_unknown[:, -1] |= unknown[:, -1]
+        boundary_queue = deque(zip(*np.nonzero(boundary_unknown)))
+        boundary_reachable = np.zeros(shape, dtype=bool)
+        boundary_reachable[boundary_unknown] = True
+        while boundary_queue:
+            row, column = boundary_queue.popleft()
+            for next_dy, next_dx in directions:
+                next_row = row + next_dy
+                next_column = column + next_dx
+                if not (
+                    0 <= next_row < grid_height
+                    and 0 <= next_column < grid_width
+                ):
+                    continue
+                if unknown[next_row, next_column] and not boundary_reachable[
+                    next_row, next_column
+                ]:
+                    boundary_reachable[next_row, next_column] = True
+                    boundary_queue.append((next_row, next_column))
         known_neighbor_count = np.zeros(shape, dtype=np.uint8)
         for dy, dx in directions:
             _height, shifted_known = self._shift(elevation, known, dy, dx)
             known_neighbor_count += shifted_known.astype(np.uint8)
-        enclosed_hole = (~known) & (known_neighbor_count >= 6)
+        enclosed_hole = (
+            unknown
+            & ~boundary_reachable
+            & (known_neighbor_count >= 6)
+        )
         cliff |= enclosed_hole
 
         self.slope.fill(np.nan)
