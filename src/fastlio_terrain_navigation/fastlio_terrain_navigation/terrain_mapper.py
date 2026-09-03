@@ -1,0 +1,271 @@
+"""Build persistent 2.5D terrain layers from a registered FAST-LIO cloud."""
+
+from dataclasses import replace
+
+import numpy as np
+import rclpy
+from geometry_msgs.msg import Pose
+from nav_msgs.msg import OccupancyGrid, Odometry
+from rcl_interfaces.msg import SetParametersResult
+from rclpy.node import Node
+from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
+from sensor_msgs.msg import PointCloud2
+from std_msgs.msg import Header
+
+from .pointcloud_utils import cloud_to_xyz, make_xyzi_cloud
+from .terrain_mapping_core import (
+    ElevationGrid,
+    LETHAL_COST,
+    TerrainLimits,
+    geometry_filter,
+    voxel_downsample,
+)
+
+
+class TerrainMapper(Node):
+    def __init__(self):
+        super().__init__('terrain_mapper')
+        self.declare_parameter('input_cloud_topic', '/cloud_registered')
+        self.declare_parameter('odometry_topic', '/terrain/odometry_3d')
+        self.declare_parameter('map_frame', 'map')
+        self.declare_parameter('resolution', 0.10)
+        self.declare_parameter('width', 400)
+        self.declare_parameter('height', 400)
+        self.declare_parameter('origin_x', -20.0)
+        self.declare_parameter('origin_y', -20.0)
+        self.declare_parameter('voxel_leaf_size', 0.08)
+        self.declare_parameter('min_range', 0.35)
+        self.declare_parameter('max_range', 12.0)
+        self.declare_parameter('min_relative_z', -2.0)
+        self.declare_parameter('max_relative_z', 2.5)
+        self.declare_parameter('self_filter_radius', 0.45)
+        self.declare_parameter('max_slope_deg', 35.0)
+        self.declare_parameter('max_step_height', 0.35)
+        self.declare_parameter('max_roughness', 0.08)
+        self.declare_parameter('overhang_min_span', 0.45)
+        self.declare_parameter('gradient_discontinuity', 0.15)
+        self.declare_parameter('min_points_per_cell', 1)
+        self.declare_parameter('publish_every_n_clouds', 1)
+
+        self.map_frame = self.get_parameter('map_frame').value
+        self.limits = self._limits_from_parameters()
+        self.grid = ElevationGrid(
+            resolution=self.get_parameter('resolution').value,
+            width=self.get_parameter('width').value,
+            height=self.get_parameter('height').value,
+            origin_x=self.get_parameter('origin_x').value,
+            origin_y=self.get_parameter('origin_y').value,
+            limits=self.limits,
+        )
+        self.sensor_position = np.zeros(3, dtype=np.float32)
+        self.cloud_count = 0
+        map_qos = QoSProfile(
+            depth=1,
+            reliability=ReliabilityPolicy.RELIABLE,
+            durability=DurabilityPolicy.TRANSIENT_LOCAL,
+        )
+        cloud_qos = QoSProfile(depth=2)
+        self.raw_pub = self.create_publisher(
+            PointCloud2, '/terrain_map/raw_cloud', cloud_qos
+        )
+        self.filtered_pub = self.create_publisher(
+            PointCloud2, '/terrain_map/filtered_cloud', cloud_qos
+        )
+        self.downsampled_pub = self.create_publisher(
+            PointCloud2, '/terrain_map/downsampled_cloud', cloud_qos
+        )
+        self.obstacle_pub = self.create_publisher(
+            PointCloud2, '/terrain_map/obstacle_cloud', cloud_qos
+        )
+        self.layer_publishers = {
+            name: self.create_publisher(
+                PointCloud2, f'/terrain_map/{name}', map_qos
+            )
+            for name in ('elevation', 'slope', 'roughness', 'step',
+                         'overhang', 'cliff')
+        }
+        self.costmap_pub = self.create_publisher(
+            OccupancyGrid, '/terrain_map/costmap', map_qos
+        )
+        self.mask_publishers = {
+            name: self.create_publisher(
+                OccupancyGrid, f'/terrain_map/{name}_mask', map_qos
+            )
+            for name in ('overhang', 'cliff')
+        }
+        self.create_subscription(
+            PointCloud2,
+            self.get_parameter('input_cloud_topic').value,
+            self._cloud_callback,
+            cloud_qos,
+        )
+        self.create_subscription(
+            Odometry,
+            self.get_parameter('odometry_topic').value,
+            self._odometry_callback,
+            10,
+        )
+        self.add_on_set_parameters_callback(self._on_set_parameters)
+        self.get_logger().info(
+            'FAST-LIO terrain mapper ready: slope <= %.1f deg, step <= %.2f m'
+            % (self.limits.max_slope_deg, self.limits.max_step_height)
+        )
+
+    def _limits_from_parameters(self):
+        return TerrainLimits(
+            max_slope_deg=float(
+                self.get_parameter('max_slope_deg').value
+            ),
+            max_step_height=float(
+                self.get_parameter('max_step_height').value
+            ),
+            max_roughness=float(
+                self.get_parameter('max_roughness').value
+            ),
+            overhang_min_span=float(
+                self.get_parameter('overhang_min_span').value
+            ),
+            gradient_discontinuity=float(
+                self.get_parameter('gradient_discontinuity').value
+            ),
+            min_points_per_cell=int(
+                self.get_parameter('min_points_per_cell').value
+            ),
+        )
+
+    def _on_set_parameters(self, parameters):
+        limit_names = set(TerrainLimits.__dataclass_fields__)
+        updates = {
+            parameter.name: parameter.value
+            for parameter in parameters
+            if parameter.name in limit_names
+        }
+        if not updates:
+            return SetParametersResult(successful=True)
+        candidate = replace(self.limits, **updates)
+        if not (0.0 < candidate.max_slope_deg < 90.0):
+            return SetParametersResult(
+                successful=False, reason='max_slope_deg must be in (0, 90)'
+            )
+        positive = (
+            candidate.max_step_height,
+            candidate.max_roughness,
+            candidate.overhang_min_span,
+            candidate.gradient_discontinuity,
+            candidate.min_points_per_cell,
+        )
+        if any(value <= 0 for value in positive):
+            return SetParametersResult(
+                successful=False, reason='terrain limits must be positive'
+            )
+        self.limits = candidate
+        self.grid.limits = candidate
+        self.grid.recompute_layers()
+        self.get_logger().info('Applied terrain limit parameters')
+        return SetParametersResult(successful=True)
+
+    def _odometry_callback(self, message):
+        position = message.pose.pose.position
+        self.sensor_position[:] = position.x, position.y, position.z
+
+    def _cloud_callback(self, message):
+        points = cloud_to_xyz(message)
+        stamp = message.header.stamp
+        header = Header(stamp=stamp, frame_id=self.map_frame)
+        self.raw_pub.publish(make_xyzi_cloud(header, points))
+        filtered = geometry_filter(
+            points,
+            self.sensor_position,
+            float(self.get_parameter('min_range').value),
+            float(self.get_parameter('max_range').value),
+            float(self.get_parameter('min_relative_z').value),
+            float(self.get_parameter('max_relative_z').value),
+            float(self.get_parameter('self_filter_radius').value),
+        )
+        self.filtered_pub.publish(make_xyzi_cloud(header, filtered))
+        sampled = voxel_downsample(
+            filtered,
+            float(self.get_parameter('voxel_leaf_size').value),
+        )
+        self.downsampled_pub.publish(make_xyzi_cloud(header, sampled))
+        if sampled.size:
+            self.grid.update(sampled)
+        self.cloud_count += 1
+        publish_every = max(
+            1, int(self.get_parameter('publish_every_n_clouds').value)
+        )
+        if self.cloud_count % publish_every == 0:
+            self._publish_map(header)
+
+    def _publish_map(self, header):
+        x, y = self.grid.cell_centers()
+        known = self.grid.known & np.isfinite(self.grid.elevation)
+        xyz = np.column_stack((
+            x[known], y[known], self.grid.elevation[known]
+        ))
+        self.layer_publishers['elevation'].publish(
+            make_xyzi_cloud(header, xyz, self.grid.elevation[known])
+        )
+        for name in ('slope', 'roughness', 'step'):
+            values = getattr(self.grid, name)
+            valid = known & np.isfinite(values)
+            layer_xyz = np.column_stack((
+                x[valid], y[valid], self.grid.elevation[valid]
+            ))
+            self.layer_publishers[name].publish(
+                make_xyzi_cloud(header, layer_xyz, values[valid])
+            )
+        for name in ('overhang', 'cliff'):
+            mask = getattr(self.grid, name)
+            valid = mask & np.isfinite(self.grid.elevation)
+            layer_xyz = np.column_stack((
+                x[valid], y[valid], self.grid.elevation[valid] + 0.05
+            ))
+            self.layer_publishers[name].publish(
+                make_xyzi_cloud(
+                    header, layer_xyz,
+                    np.full(np.count_nonzero(valid), 100.0),
+                )
+            )
+            self.mask_publishers[name].publish(
+                self._occupancy_grid(
+                    header, np.where(mask, 100, np.where(known, 0, -1))
+                )
+            )
+        obstacle = (self.grid.cost == LETHAL_COST) & known
+        obstacle_xyz = np.column_stack((
+            x[obstacle], y[obstacle], self.grid.elevation[obstacle] + 0.08
+        ))
+        self.obstacle_pub.publish(
+            make_xyzi_cloud(
+                header, obstacle_xyz,
+                np.full(np.count_nonzero(obstacle), 100.0),
+            )
+        )
+        self.costmap_pub.publish(self._occupancy_grid(header, self.grid.cost))
+
+    def _occupancy_grid(self, header, values):
+        message = OccupancyGrid()
+        message.header = header
+        message.info.map_load_time = header.stamp
+        message.info.resolution = self.grid.resolution
+        message.info.width = self.grid.width
+        message.info.height = self.grid.height
+        message.info.origin = Pose()
+        message.info.origin.position.x = self.grid.origin_x
+        message.info.origin.position.y = self.grid.origin_y
+        message.info.origin.orientation.w = 1.0
+        message.data = np.asarray(values, dtype=np.int8).ravel().tolist()
+        return message
+
+
+def main(args=None):
+    rclpy.init(args=args)
+    node = TerrainMapper()
+    try:
+        rclpy.spin(node)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        node.destroy_node()
+        rclpy.shutdown()

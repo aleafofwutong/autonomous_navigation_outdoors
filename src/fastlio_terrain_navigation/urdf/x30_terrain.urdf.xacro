@@ -1,0 +1,17 @@
+<?xml version="1.0"?>
+<robot xmlns:xacro="http://www.ros.org/wiki/xacro" name="x30_terrain_navigation">
+  <xacro:arg name="base_elevation" default="0.646"/>
+  <xacro:include filename="$(find sentry_description)/urdf/x30_body.xacro"/>
+
+  <link name="base_footprint"/>
+  <xacro:x30_body
+    parent="base_footprint"
+    base_elevation="$(arg base_elevation)"
+    lidar_x="0.0"
+    lidar_y="0.0"
+    lidar_z="0.18"
+    lidar_roll="0.0"
+    lidar_pitch="0.0"
+    lidar_yaw="0.0"
+    leg_joint_type="revolute"/>
+</robot>

@@ -1,0 +1,302 @@
+"""Vectorized 2.5D elevation mapping and geometric traversability analysis."""
+
+from dataclasses import dataclass
+import math
+from typing import Dict
+
+import numpy as np
+
+
+UNKNOWN_COST = -1
+LETHAL_COST = 100
+
+
+@dataclass(frozen=True)
+class TerrainLimits:
+    max_slope_deg: float = 35.0
+    max_step_height: float = 0.35
+    max_roughness: float = 0.08
+    overhang_min_span: float = 0.45
+    gradient_discontinuity: float = 0.15
+    min_points_per_cell: int = 1
+
+
+def voxel_downsample(points: np.ndarray, leaf_size: float) -> np.ndarray:
+    """Keep one centroid for every 3D voxel."""
+    points = np.asarray(points, dtype=np.float32)
+    if points.size == 0:
+        return np.empty((0, 3), dtype=np.float32)
+    if points.ndim != 2 or points.shape[1] < 3:
+        raise ValueError('points must be an N x 3-or-larger array')
+    if not math.isfinite(leaf_size) or leaf_size <= 0.0:
+        raise ValueError('leaf_size must be positive and finite')
+    finite = np.isfinite(points[:, :3]).all(axis=1)
+    points = points[finite, :3]
+    if points.size == 0:
+        return np.empty((0, 3), dtype=np.float32)
+    keys = np.floor(points / leaf_size).astype(np.int64)
+    _, inverse = np.unique(keys, axis=0, return_inverse=True)
+    count = np.bincount(inverse).astype(np.float64)
+    result = np.empty((count.size, 3), dtype=np.float32)
+    for axis in range(3):
+        result[:, axis] = np.bincount(
+            inverse, weights=points[:, axis], minlength=count.size
+        ) / count
+    return result
+
+
+def geometry_filter(
+    points: np.ndarray,
+    sensor_position: np.ndarray,
+    min_range: float,
+    max_range: float,
+    min_relative_z: float,
+    max_relative_z: float,
+    self_filter_radius: float,
+) -> np.ndarray:
+    """Remove non-finite, out-of-range, height, and robot-body returns."""
+    points = np.asarray(points, dtype=np.float32)
+    if points.size == 0:
+        return np.empty((0, 3), dtype=np.float32)
+    sensor_position = np.asarray(sensor_position, dtype=np.float32).reshape(3)
+    delta = points[:, :3] - sensor_position
+    planar_squared = delta[:, 0] ** 2 + delta[:, 1] ** 2
+    distance_squared = planar_squared + delta[:, 2] ** 2
+    mask = np.isfinite(points[:, :3]).all(axis=1)
+    mask &= distance_squared >= min_range ** 2
+    mask &= distance_squared <= max_range ** 2
+    mask &= delta[:, 2] >= min_relative_z
+    mask &= delta[:, 2] <= max_relative_z
+    mask &= planar_squared >= self_filter_radius ** 2
+    return np.ascontiguousarray(points[mask, :3])
+
+
+class ElevationGrid:
+    """Persistent fixed-extent 2.5D map with explicit terrain layers."""
+
+    def __init__(
+        self,
+        resolution: float,
+        width: int,
+        height: int,
+        origin_x: float,
+        origin_y: float,
+        limits: TerrainLimits,
+    ):
+        if resolution <= 0.0 or width <= 0 or height <= 0:
+            raise ValueError('grid resolution and dimensions must be positive')
+        self.resolution = float(resolution)
+        self.width = int(width)
+        self.height = int(height)
+        self.origin_x = float(origin_x)
+        self.origin_y = float(origin_y)
+        self.limits = limits
+        shape = (self.height, self.width)
+        self.elevation = np.full(shape, np.nan, dtype=np.float32)
+        self.minimum = np.full(shape, np.inf, dtype=np.float32)
+        self.maximum = np.full(shape, -np.inf, dtype=np.float32)
+        self.point_count = np.zeros(shape, dtype=np.uint32)
+        self.slope = np.full(shape, np.nan, dtype=np.float32)
+        self.roughness = np.full(shape, np.nan, dtype=np.float32)
+        self.step = np.full(shape, np.nan, dtype=np.float32)
+        self.overhang = np.zeros(shape, dtype=bool)
+        self.cliff = np.zeros(shape, dtype=bool)
+        self.cost = np.full(shape, UNKNOWN_COST, dtype=np.int8)
+
+    @property
+    def known(self) -> np.ndarray:
+        return self.point_count >= self.limits.min_points_per_cell
+
+    def world_to_cell(self, x, y):
+        column = np.floor(
+            (np.asarray(x) - self.origin_x) / self.resolution
+        ).astype(np.int64)
+        row = np.floor(
+            (np.asarray(y) - self.origin_y) / self.resolution
+        ).astype(np.int64)
+        return row, column
+
+    def cell_centers(self):
+        rows, columns = np.indices((self.height, self.width))
+        x = self.origin_x + (columns + 0.5) * self.resolution
+        y = self.origin_y + (rows + 0.5) * self.resolution
+        return x.astype(np.float32), y.astype(np.float32)
+
+    def update(self, points: np.ndarray):
+        """Fuse a registered point cloud and recompute all derived layers."""
+        points = np.asarray(points, dtype=np.float32)
+        if points.size == 0:
+            return 0
+        rows, columns = self.world_to_cell(points[:, 0], points[:, 1])
+        inside = (
+            (rows >= 0) & (rows < self.height)
+            & (columns >= 0) & (columns < self.width)
+            & np.isfinite(points[:, 2])
+        )
+        if not np.any(inside):
+            return 0
+        rows = rows[inside]
+        columns = columns[inside]
+        z = points[inside, 2]
+        flat = rows * self.width + columns
+        size = self.width * self.height
+        scan_min = np.full(size, np.inf, dtype=np.float32)
+        scan_max = np.full(size, -np.inf, dtype=np.float32)
+        scan_count = np.zeros(size, dtype=np.uint32)
+        np.minimum.at(scan_min, flat, z)
+        np.maximum.at(scan_max, flat, z)
+        np.add.at(scan_count, flat, 1)
+        touched = scan_count > 0
+
+        minimum = self.minimum.ravel()
+        maximum = self.maximum.ravel()
+        count = self.point_count.ravel()
+        elevation = self.elevation.ravel()
+        first_observation = touched & (count == 0)
+        repeated = touched & (count > 0)
+        elevation[first_observation] = scan_min[first_observation]
+        # The lower envelope is robust to walls and overhead returns sharing a cell.
+        elevation[repeated] = np.minimum(elevation[repeated], scan_min[repeated])
+        minimum[touched] = np.minimum(minimum[touched], scan_min[touched])
+        maximum[touched] = np.maximum(maximum[touched], scan_max[touched])
+        count[touched] = np.minimum(
+            np.iinfo(np.uint32).max,
+            count[touched].astype(np.uint64) + scan_count[touched].astype(np.uint64),
+        ).astype(np.uint32)
+        self.recompute_layers()
+        return int(np.count_nonzero(touched))
+
+    def recompute_layers(self):
+        known = self.known & np.isfinite(self.elevation)
+        elevation = self.elevation
+        shape = elevation.shape
+        gradient_x_sum = np.zeros(shape, dtype=np.float32)
+        gradient_y_sum = np.zeros(shape, dtype=np.float32)
+        gradient_x_count = np.zeros(shape, dtype=np.uint8)
+        gradient_y_count = np.zeros(shape, dtype=np.uint8)
+        step = np.zeros(shape, dtype=np.float32)
+
+        directions = (
+            (-1, 0), (1, 0), (0, -1), (0, 1),
+            (-1, -1), (-1, 1), (1, -1), (1, 1),
+        )
+        neighbor_records = []
+        for dy, dx in directions:
+            shifted_height, shifted_known = self._shift(elevation, known, dy, dx)
+            pair = known & shifted_known
+            difference = shifted_height - elevation
+            step[pair] = np.maximum(step[pair], np.abs(difference[pair]))
+            smooth_pair = pair & (
+                np.abs(difference) <= self.limits.gradient_discontinuity
+            )
+            # Use the four axial neighbours for the gradient. Mixing diagonal
+            # and axial finite differences by averaging underestimates a
+            # planar slope by one third.
+            if dx and not dy:
+                gradient_x_sum[smooth_pair] += (
+                    difference[smooth_pair] * dx / self.resolution
+                )
+                gradient_x_count[smooth_pair] += 1
+            if dy and not dx:
+                gradient_y_sum[smooth_pair] += (
+                    difference[smooth_pair] * dy / self.resolution
+                )
+                gradient_y_count[smooth_pair] += 1
+            neighbor_records.append((dy, dx, shifted_height, smooth_pair))
+
+        gradient_x = np.divide(
+            gradient_x_sum,
+            gradient_x_count,
+            out=np.zeros(shape, dtype=np.float32),
+            where=gradient_x_count > 0,
+        )
+        gradient_y = np.divide(
+            gradient_y_sum,
+            gradient_y_count,
+            out=np.zeros(shape, dtype=np.float32),
+            where=gradient_y_count > 0,
+        )
+        slope = np.degrees(np.arctan(np.hypot(gradient_x, gradient_y)))
+
+        residual_sum = np.zeros(shape, dtype=np.float32)
+        residual_count = np.zeros(shape, dtype=np.uint8)
+        for dy, dx, shifted_height, pair in neighbor_records:
+            prediction = elevation + (
+                gradient_x * dx + gradient_y * dy
+            ) * self.resolution
+            residual = shifted_height - prediction
+            residual_sum[pair] += residual[pair] ** 2
+            residual_count[pair] += 1
+        roughness = np.sqrt(np.divide(
+            residual_sum,
+            residual_count,
+            out=np.zeros(shape, dtype=np.float32),
+            where=residual_count > 0,
+        ))
+
+        vertical_span = self.maximum - self.minimum
+        overhang = known & (vertical_span >= self.limits.overhang_min_span)
+        cliff = np.zeros(shape, dtype=bool)
+        for dy, dx in directions[:4]:
+            shifted_height, shifted_known = self._shift(elevation, known, dy, dx)
+            cliff |= known & shifted_known & (
+                np.abs(shifted_height - elevation) > self.limits.max_step_height
+            )
+        # Enclosed unobserved holes are negative obstacles. Unknown map boundaries
+        # are deliberately not marked, so mapping does not assume the full world.
+        known_neighbor_count = np.zeros(shape, dtype=np.uint8)
+        for dy, dx in directions:
+            _height, shifted_known = self._shift(elevation, known, dy, dx)
+            known_neighbor_count += shifted_known.astype(np.uint8)
+        enclosed_hole = (~known) & (known_neighbor_count >= 6)
+        cliff |= enclosed_hole
+
+        self.slope.fill(np.nan)
+        self.roughness.fill(np.nan)
+        self.step.fill(np.nan)
+        self.slope[known] = slope[known]
+        self.roughness[known] = roughness[known]
+        self.step[known] = step[known]
+        self.overhang = overhang
+        self.cliff = cliff
+
+        cost = np.full(shape, UNKNOWN_COST, dtype=np.int16)
+        soft_cost = (
+            45.0 * np.clip(slope / self.limits.max_slope_deg, 0.0, 1.0)
+            + 30.0 * np.clip(roughness / self.limits.max_roughness, 0.0, 1.0)
+            + 20.0 * np.clip(step / self.limits.max_step_height, 0.0, 1.0)
+        )
+        cost[known] = np.rint(np.clip(soft_cost[known], 0.0, 95.0)).astype(np.int16)
+        lethal = known & (
+            (slope > self.limits.max_slope_deg)
+            | (roughness > self.limits.max_roughness)
+            | (step > self.limits.max_step_height)
+            | overhang
+        )
+        lethal |= cliff
+        cost[lethal] = LETHAL_COST
+        self.cost = cost.astype(np.int8)
+
+    @staticmethod
+    def _shift(values, valid, dy, dx):
+        shifted = np.full(values.shape, np.nan, dtype=values.dtype)
+        shifted_valid = np.zeros(values.shape, dtype=bool)
+        height, width = values.shape
+        source_y = slice(max(0, -dy), min(height, height - dy))
+        source_x = slice(max(0, -dx), min(width, width - dx))
+        target_y = slice(max(0, dy), min(height, height + dy))
+        target_x = slice(max(0, dx), min(width, width + dx))
+        shifted[target_y, target_x] = values[source_y, source_x]
+        shifted_valid[target_y, target_x] = valid[source_y, source_x]
+        return shifted, shifted_valid
+
+    def layers(self) -> Dict[str, np.ndarray]:
+        return {
+            'elevation': self.elevation,
+            'slope': self.slope,
+            'roughness': self.roughness,
+            'step': self.step,
+            'overhang': self.overhang,
+            'cliff': self.cliff,
+            'cost': self.cost,
+        }

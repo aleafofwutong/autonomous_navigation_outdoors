@@ -1,0 +1,46 @@
+<!-- Replan continuously and allow runtime selection of configured plugins. -->
+<root main_tree_to_execute="MainTree">
+  <BehaviorTree ID="MainTree">
+    <RecoveryNode number_of_retries="5" name="TerrainNavigation">
+      <PipelineSequence name="ReplanningPipeline">
+        <PlannerSelector selected_planner="{selected_planner}"
+                         default_planner="Smac2D"
+                         topic_name="/planner_selector"/>
+        <ControllerSelector selected_controller="{selected_controller}"
+                            default_controller="FollowPath"
+                            topic_name="/controller_selector"/>
+        <RateController hz="1.0">
+          <RecoveryNode number_of_retries="1" name="ComputeTerrainPath">
+            <ComputePathToPose goal="{goal}" path="{path}"
+                               planner_id="{selected_planner}"/>
+            <ClearEntireCostmap
+              name="ClearGlobalCostmap"
+              service_name="global_costmap/clear_entirely_global_costmap"/>
+          </RecoveryNode>
+        </RateController>
+        <RecoveryNode number_of_retries="1" name="FollowTerrainPath">
+          <FollowPath path="{path}" controller_id="{selected_controller}"/>
+          <ClearEntireCostmap
+            name="ClearLocalCostmap"
+            service_name="local_costmap/clear_entirely_local_costmap"/>
+        </RecoveryNode>
+      </PipelineSequence>
+      <ReactiveFallback name="TerrainRecovery">
+        <GoalUpdated/>
+        <RoundRobin name="RecoveryActions">
+          <Sequence>
+            <ClearEntireCostmap
+              name="ClearLocalCostmapRecovery"
+              service_name="local_costmap/clear_entirely_local_costmap"/>
+            <ClearEntireCostmap
+              name="ClearGlobalCostmapRecovery"
+              service_name="global_costmap/clear_entirely_global_costmap"/>
+          </Sequence>
+          <Spin spin_dist="1.0"/>
+          <Wait wait_duration="2.0"/>
+          <BackUp backup_dist="0.20" backup_speed="0.08"/>
+        </RoundRobin>
+      </ReactiveFallback>
+    </RecoveryNode>
+  </BehaviorTree>
+</root>

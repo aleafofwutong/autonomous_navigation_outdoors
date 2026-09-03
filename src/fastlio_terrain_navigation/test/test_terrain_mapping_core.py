@@ -1,0 +1,147 @@
+import math
+
+import numpy as np
+
+from fastlio_terrain_navigation.terrain_mapping_core import (
+    ElevationGrid,
+    LETHAL_COST,
+    TerrainLimits,
+    geometry_filter,
+    voxel_downsample,
+)
+
+
+def make_grid(size=11, resolution=0.1):
+    return ElevationGrid(
+        resolution=resolution,
+        width=size,
+        height=size,
+        origin_x=0.0,
+        origin_y=0.0,
+        limits=TerrainLimits(),
+    )
+
+
+def set_surface(grid, elevation):
+    grid.elevation[:] = elevation
+    grid.minimum[:] = elevation
+    grid.maximum[:] = elevation
+    grid.point_count[:] = 1
+    grid.recompute_layers()
+
+
+def test_flat_surface_is_known_and_traversable():
+    grid = make_grid()
+    set_surface(grid, np.zeros((11, 11), dtype=np.float32))
+
+    assert grid.slope[5, 5] == 0.0
+    assert grid.roughness[5, 5] == 0.0
+    assert 0 <= grid.cost[5, 5] < LETHAL_COST
+
+
+def test_30_degree_plane_is_traversable():
+    grid = make_grid()
+    _rows, columns = np.indices((11, 11))
+    elevation = columns * grid.resolution * math.tan(math.radians(30.0))
+    set_surface(grid, elevation.astype(np.float32))
+
+    assert np.isclose(grid.slope[5, 5], 30.0, atol=0.2)
+    assert grid.cost[5, 5] < LETHAL_COST
+
+
+def test_40_degree_plane_is_lethal():
+    grid = make_grid()
+    _rows, columns = np.indices((11, 11))
+    elevation = columns * grid.resolution * math.tan(math.radians(40.0))
+    set_surface(grid, elevation.astype(np.float32))
+
+    assert np.isclose(grid.slope[5, 5], 40.0, atol=0.2)
+    assert grid.cost[5, 5] == LETHAL_COST
+
+
+def test_30_cm_step_is_not_misclassified_as_steep_slope():
+    grid = make_grid()
+    elevation = np.zeros((11, 11), dtype=np.float32)
+    elevation[:, 6:] = 0.30
+    set_surface(grid, elevation)
+
+    assert grid.step[5, 5] == np.float32(0.30)
+    assert grid.slope[5, 5] == 0.0
+    assert grid.cost[5, 5] < LETHAL_COST
+
+
+def test_40_cm_step_is_a_cliff_and_lethal():
+    grid = make_grid()
+    elevation = np.zeros((11, 11), dtype=np.float32)
+    elevation[:, 6:] = 0.40
+    set_surface(grid, elevation)
+
+    assert grid.cliff[5, 5]
+    assert grid.cost[5, 5] == LETHAL_COST
+
+
+def test_vertical_span_detects_overhang():
+    grid = make_grid()
+    set_surface(grid, np.zeros((11, 11), dtype=np.float32))
+    grid.maximum[5, 5] = 0.60
+    grid.recompute_layers()
+
+    assert grid.overhang[5, 5]
+    assert grid.cost[5, 5] == LETHAL_COST
+
+
+def test_enclosed_unknown_cell_is_negative_obstacle():
+    grid = make_grid()
+    set_surface(grid, np.zeros((11, 11), dtype=np.float32))
+    grid.point_count[5, 5] = 0
+    grid.elevation[5, 5] = np.nan
+    grid.recompute_layers()
+
+    assert grid.cliff[5, 5]
+    assert grid.cost[5, 5] == LETHAL_COST
+
+
+def test_unknown_map_edge_is_not_assumed_to_be_a_cliff():
+    grid = make_grid()
+    grid.elevation[4:7, 4:7] = 0.0
+    grid.minimum[4:7, 4:7] = 0.0
+    grid.maximum[4:7, 4:7] = 0.0
+    grid.point_count[4:7, 4:7] = 1
+    grid.recompute_layers()
+
+    assert not grid.cliff[4, 3]
+    assert grid.cost[4, 3] == -1
+
+
+def test_voxel_downsample_returns_centroid():
+    points = np.array([
+        [0.01, 0.01, 0.01],
+        [0.03, 0.03, 0.03],
+        [0.21, 0.01, 0.01],
+    ], dtype=np.float32)
+
+    result = voxel_downsample(points, 0.1)
+
+    assert result.shape == (2, 3)
+    assert np.any(np.all(np.isclose(result, [0.02, 0.02, 0.02]), axis=1))
+
+
+def test_geometry_filter_removes_body_and_range_returns():
+    points = np.array([
+        [0.10, 0.00, 0.00],
+        [1.00, 0.00, 0.00],
+        [9.00, 0.00, 0.00],
+        [1.00, 0.00, 4.00],
+    ], dtype=np.float32)
+
+    result = geometry_filter(
+        points,
+        sensor_position=np.zeros(3),
+        min_range=0.2,
+        max_range=8.0,
+        min_relative_z=-2.0,
+        max_relative_z=2.0,
+        self_filter_radius=0.4,
+    )
+
+    np.testing.assert_allclose(result, [[1.0, 0.0, 0.0]])

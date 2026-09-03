@@ -1,0 +1,130 @@
+# FAST-LIO 2.5D Terrain Navigation
+
+This package is a standalone ROS 2 Humble terrain-navigation pipeline. It only
+reuses the X30 URDF macro and meshes from `sentry_description`; it does not run
+or import the existing navigation, simulation, mapping, or control packages.
+
+## Data flow
+
+```text
+/cloud_registered ----> geometry filter -> voxel filter -> elevation grid
+       FAST-LIO                                      |-> terrain costmap -> Nav2
+/Odometry -----------> 6DoF pose/TF bridge          |-> RViz terrain layers
+Nav2 /plan ----------> terrain path projector ------> /terrain_path_3d
+Nav2 /cmd_vel --------> robot gait/controller or the standalone simulator
+```
+
+The mapper is persistent but starts completely unknown. Only registered points
+inside the sensor's observed range are fused; it has no prior world map.
+All configured global planners reject unknown cells, so paths remain inside the
+measured traversable region instead of assuming unseen terrain is clear.
+
+## Build and run
+
+```bash
+cd /home/aleafofwutong/nav/ATEC-mapping_navigation
+source /opt/ros/humble/setup.bash
+colcon build --symlink-install \
+  --packages-select sentry_description fastlio_terrain_navigation
+source install/setup.bash
+ros2 launch fastlio_terrain_navigation terrain_demo.launch.py
+```
+
+The demo publishes local registered point clouds and moves the rendered X30
+from Nav2 velocity commands. In RViz, use `Nav2 Goal` to set a reachable target
+inside the currently observed region.
+
+For real FAST-LIO topics, run:
+
+```bash
+ros2 launch fastlio_terrain_navigation terrain_navigation.launch.py \
+  simulation:=false
+```
+
+Expected inputs are:
+
+| Topic | Type | Meaning |
+| --- | --- | --- |
+| `/cloud_registered` | `sensor_msgs/msg/PointCloud2` | map-aligned XYZ cloud |
+| `/Odometry` | `nav_msgs/msg/Odometry` | full 6DoF root pose |
+
+Set `fastlio_pose_bridge.pose_offset_z` if the input position is a sensor or
+body-center pose rather than the `base_footprint` root. The bridge preserves z,
+roll and pitch in `/terrain/odometry_3d`, `/odom`, and TF. Nav2 consumes the
+planar velocity subset (`linear.x`, `angular.z`); gait and attitude control stay
+below this package.
+
+## RViz outputs
+
+The supplied RViz layout contains switchable displays for:
+
+| Stage or layer | Topic |
+| --- | --- |
+| FAST-LIO registered input | `/terrain_map/raw_cloud` |
+| Geometry-filtered cloud | `/terrain_map/filtered_cloud` |
+| Voxel-downsampled cloud | `/terrain_map/downsampled_cloud` |
+| Height-colored surface | `/terrain_map/elevation` |
+| Slope in degrees | `/terrain_map/slope` |
+| Roughness in meters | `/terrain_map/roughness` |
+| Local step height in meters | `/terrain_map/step` |
+| Overhang detections | `/terrain_map/overhang` |
+| Cliff/negative-obstacle detections | `/terrain_map/cliff` |
+| Traversability cost | `/terrain_map/costmap` |
+| Nav2 planar path | `/plan` |
+| Terrain z/roll/pitch projected path | `/terrain_path_3d` |
+| MPPI candidate trajectories | `/trajectories` |
+
+Slope, roughness and step use the point cloud `intensity` channel for color,
+while every point remains at its measured 3D elevation.
+
+## Terrain limits
+
+The defaults are conservative starting values for the simulated X30, not a
+substitute for vehicle validation:
+
+| Parameter | Default | Typical range | Hard reference range |
+| --- | ---: | ---: | ---: |
+| `max_slope_deg` | 35 deg | 20-35 deg | 1-45 deg |
+| `max_step_height` | 0.35 m | 0.15-0.35 m | 0.01-0.45 m |
+| `max_roughness` | 0.08 m | 0.04-0.10 m | 0.005-0.20 m |
+| `overhang_min_span` | 0.45 m | 0.35-0.65 m | 0.10-1.00 m |
+| `voxel_leaf_size` | 0.08 m | 0.05-0.12 m | 0.02-0.25 m |
+| `resolution` | 0.10 m | 0.05-0.10 m | 0.03-0.20 m |
+
+The first four limits can be updated live. The mapper validates them and
+immediately recomputes all terrain costs:
+
+```bash
+ros2 param set /terrain_mapper max_slope_deg 32.0
+ros2 param set /terrain_mapper max_step_height 0.30
+```
+
+Map geometry and voxel resolution are startup-only parameters because changing
+them requires rebuilding the persistent grid.
+
+## Planner selection
+
+Default: `Smac2D` globally and `FollowPath` (MPPI) locally.
+
+```bash
+# Select another global planner for the next replan.
+ros2 topic pub --once /planner_selector std_msgs/msg/String "{data: ThetaStar}"
+ros2 topic pub --once /planner_selector std_msgs/msg/String "{data: NavFn}"
+
+# Select DWB, or switch back to MPPI.
+ros2 topic pub --once /controller_selector std_msgs/msg/String "{data: DWB}"
+ros2 topic pub --once /controller_selector std_msgs/msg/String "{data: FollowPath}"
+```
+
+The behavior tree replans at 1 Hz. A new goal interrupts the current action.
+For plugin parameter changes that Nav2 reports as startup-only, cancel the
+current goal, update `config/nav2_params.yaml`, and restart the Nav2 stack.
+TEB is intentionally not configured because it is not installed in the target
+ROS 2 Humble environment.
+
+## Tests
+
+```bash
+colcon test --packages-select fastlio_terrain_navigation
+colcon test-result --verbose
+```

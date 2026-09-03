@@ -1,0 +1,23 @@
+terrain_mapper:
+  ros__parameters:
+    input_cloud_topic: /cloud_registered
+    odometry_topic: /terrain/odometry_3d
+    map_frame: map
+    resolution: 0.10
+    width: 400
+    height: 400
+    origin_x: -20.0
+    origin_y: -20.0
+    voxel_leaf_size: 0.08
+    min_range: 0.35
+    max_range: 12.0
+    min_relative_z: -2.0
+    max_relative_z: 2.5
+    self_filter_radius: 0.45
+    max_slope_deg: 35.0
+    max_step_height: 0.35
+    max_roughness: 0.08
+    overhang_min_span: 0.45
+    gradient_discontinuity: 0.15
+    min_points_per_cell: 1
+    publish_every_n_clouds: 1
