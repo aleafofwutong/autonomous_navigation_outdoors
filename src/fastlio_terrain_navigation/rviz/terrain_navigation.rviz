@@ -330,6 +330,32 @@ Visualization Manager:
             Value: /terrain_map/costmap
           Use Timestamp: false
           Value: true
+        - Alpha: 0.90
+          Autocompute Intensity Bounds: false
+          Class: grid_map_rviz_plugin/GridMap
+          Color: 80; 190; 255
+          Color Layer: traversability
+          Color Transformer: GridMapLayer
+          Enabled: true
+          Height Layer: elevation
+          Height Transformer: GridMapLayer
+          History Length: 1
+          Invert Rainbow: false
+          Max Color: 255; 255; 255
+          Max Intensity: 1.0
+          Min Color: 0; 0; 0
+          Min Intensity: 0.0
+          Name: ETH GridMap Terrain Mesh
+          Show Grid Lines: false
+          Topic:
+            Depth: 1
+            Durability Policy: Transient Local
+            Filter size: 10
+            History Policy: Keep Last
+            Reliability Policy: Reliable
+            Value: /terrain_map/grid_map
+          Use Rainbow: true
+          Value: true
       Enabled: true
       Name: Terrain Layers
     - Class: rviz_common/Group

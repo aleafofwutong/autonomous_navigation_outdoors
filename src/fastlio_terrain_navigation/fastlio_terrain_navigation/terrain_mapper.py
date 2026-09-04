@@ -10,7 +10,13 @@ from rcl_interfaces.msg import SetParametersResult
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import PointCloud2
-from std_msgs.msg import Header
+from std_msgs.msg import Float32MultiArray, Header, MultiArrayDimension
+
+try:
+    from grid_map_msgs.msg import GridMap, GridMapInfo
+except ImportError:  # Keep Nav2 usable when the optional overlay is absent.
+    GridMap = None
+    GridMapInfo = None
 
 from .pointcloud_utils import cloud_to_xyz, make_xyzi_cloud
 from .terrain_mapping_core import (
@@ -46,6 +52,8 @@ class TerrainMapper(Node):
         self.declare_parameter('gradient_discontinuity', 0.15)
         self.declare_parameter('min_points_per_cell', 1)
         self.declare_parameter('publish_every_n_clouds', 1)
+        self.declare_parameter('publish_grid_map', True)
+        self.declare_parameter('grid_map_topic', '/terrain_map/grid_map')
 
         self.map_frame = self.get_parameter('map_frame').value
         self.limits = self._limits_from_parameters()
@@ -87,6 +95,20 @@ class TerrainMapper(Node):
         self.costmap_pub = self.create_publisher(
             OccupancyGrid, '/terrain_map/costmap', map_qos
         )
+        self.grid_map_pub = None
+        if self.get_parameter('publish_grid_map').value:
+            if GridMap is None:
+                self.get_logger().warning(
+                    'grid_map_msgs is unavailable; source '
+                    'scripts/setup_grid_map_overlay.bash to enable '
+                    'GridMap output'
+                )
+            else:
+                self.grid_map_pub = self.create_publisher(
+                    GridMap,
+                    self.get_parameter('grid_map_topic').value,
+                    map_qos,
+                )
         self.mask_publishers = {
             name: self.create_publisher(
                 OccupancyGrid, f'/terrain_map/{name}_mask', map_qos
@@ -250,6 +272,75 @@ class TerrainMapper(Node):
             )
         )
         self.costmap_pub.publish(self._occupancy_grid(header, self.grid.cost))
+        if self.grid_map_pub is not None:
+            self.grid_map_pub.publish(self._grid_map_message(header))
+
+    def _grid_map_message(self, header):
+        """Serialize terrain layers as an ANYbotics/ETH GridMap message."""
+        message = GridMap()
+        message.header = header
+        message.info = GridMapInfo()
+        message.info.resolution = self.grid.resolution
+        message.info.length_x = self.grid.width * self.grid.resolution
+        message.info.length_y = self.grid.height * self.grid.resolution
+        message.info.pose.position.x = (
+            self.grid.origin_x + message.info.length_x / 2.0
+        )
+        message.info.pose.position.y = (
+            self.grid.origin_y + message.info.length_y / 2.0
+        )
+        message.info.pose.orientation.w = 1.0
+        layer_names = (
+            'elevation',
+            'slope',
+            'roughness',
+            'step',
+            'overhang',
+            'cliff',
+            'traversability',
+        )
+        message.layers = list(layer_names)
+        message.basic_layers = ['elevation']
+        message.outer_start_index = 0
+        message.inner_start_index = 0
+        known = self.grid.known
+        for name in layer_names:
+            values = np.full(
+                (self.grid.height, self.grid.width),
+                np.nan,
+                dtype=np.float32,
+            )
+            if name == 'traversability':
+                valid = known & (self.grid.cost >= 0)
+                values[valid] = (
+                    self.grid.cost[valid].astype(np.float32) / 100.0
+                )
+            elif name in ('overhang', 'cliff'):
+                valid = known
+                values[valid] = getattr(
+                    self.grid, name
+                )[valid].astype(np.float32)
+            else:
+                source = getattr(self.grid, name)
+                valid = known & np.isfinite(source)
+                values[valid] = source[valid]
+            array = Float32MultiArray()
+            array.layout.dim = [
+                MultiArrayDimension(
+                    label='row_index',
+                    size=self.grid.height,
+                    stride=self.grid.height * self.grid.width,
+                ),
+                MultiArrayDimension(
+                    label='column_index',
+                    size=self.grid.width,
+                    stride=self.grid.width,
+                ),
+            ]
+            array.layout.data_offset = 0
+            array.data = values.ravel(order='C').tolist()
+            message.data.append(array)
+        return message
 
     def _occupancy_grid(self, header, values):
         message = OccupancyGrid()

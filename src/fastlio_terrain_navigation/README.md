@@ -8,7 +8,7 @@ or import the existing navigation, simulation, mapping, or control packages.
 
 ```text
 /cloud_registered ----> geometry filter -> voxel filter -> elevation grid
-       FAST-LIO                                      |-> terrain costmap -> Nav2
+       FAST-LIO                                      |-> GridMap + costmap -> Nav2
 /Odometry -----------> 6DoF pose/TF bridge          |-> RViz terrain layers
 Nav2 /plan ----------> terrain path projector ------> /terrain_path_3d
 Nav2 /cmd_vel --------> robot gait/controller or the standalone simulator
@@ -33,6 +33,35 @@ ros2 launch fastlio_terrain_navigation terrain_demo.launch.py
 The demo publishes local registered point clouds and moves the rendered X30
 from Nav2 velocity commands. In RViz, use `Nav2 Goal` to set a reachable target
 inside the currently observed region.
+
+### ETH/ANYbotics GridMap overlay
+
+The mapper publishes the same persistent terrain data as a standard
+`grid_map_msgs/msg/GridMap` on `/terrain_map/grid_map`. It contains
+`elevation`, `slope`, `roughness`, `step`, `overhang`, `cliff`, and normalized
+`traversability` layers. Unknown cells remain NaN and `elevation` is the basic
+validity layer.
+
+On a host with administrator access, install the upstream ROS binary packages:
+
+```bash
+sudo apt-get install ros-humble-grid-map ros-humble-grid-map-rviz-plugin
+```
+
+For a user-only installation, this repository provides a reproducible overlay:
+
+```bash
+./scripts/install_grid_map_overlay.sh
+source /opt/ros/humble/setup.bash
+source scripts/setup_grid_map_overlay.bash
+source install/setup.bash
+```
+
+The generated `third_party/grid_map_overlay` is intentionally not committed.
+The supplied RViz layout enables the upstream `grid_map_rviz_plugin/GridMap`
+display and renders `elevation` as mesh height with `traversability` as color.
+Nav2 continues to consume `/terrain_map/costmap`, so GridMap visualization or
+filter experiments cannot interrupt navigation.
 
 For real FAST-LIO topics, run:
 
@@ -70,6 +99,7 @@ The supplied RViz layout contains switchable displays for:
 | Overhang detections | `/terrain_map/overhang` |
 | Cliff/negative-obstacle detections | `/terrain_map/cliff` |
 | Traversability cost | `/terrain_map/costmap` |
+| ETH/ANYbotics multi-layer GridMap | `/terrain_map/grid_map` |
 | Nav2 planar path | `/plan` |
 | Terrain z/roll/pitch projected path | `/terrain_path_3d` |
 | MPPI candidate trajectories | `/trajectories` |

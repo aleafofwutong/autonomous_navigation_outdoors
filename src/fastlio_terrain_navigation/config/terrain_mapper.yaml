@@ -21,3 +21,5 @@ terrain_mapper:
     gradient_discontinuity: 0.15
     min_points_per_cell: 1
     publish_every_n_clouds: 1
+    publish_grid_map: true
+    grid_map_topic: /terrain_map/grid_map
