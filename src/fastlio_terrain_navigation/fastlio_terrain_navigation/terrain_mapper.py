@@ -327,18 +327,18 @@ class TerrainMapper(Node):
             array = Float32MultiArray()
             array.layout.dim = [
                 MultiArrayDimension(
-                    label='row_index',
-                    size=self.grid.height,
+                    label='column_index',
+                    size=self.grid.width,
                     stride=self.grid.height * self.grid.width,
                 ),
                 MultiArrayDimension(
-                    label='column_index',
-                    size=self.grid.width,
-                    stride=self.grid.width,
+                    label='row_index',
+                    size=self.grid.height,
+                    stride=self.grid.height,
                 ),
             ]
             array.layout.data_offset = 0
-            array.data = values.ravel(order='C').tolist()
+            array.data = values.ravel(order='F').tolist()
             message.data.append(array)
         return message
 
