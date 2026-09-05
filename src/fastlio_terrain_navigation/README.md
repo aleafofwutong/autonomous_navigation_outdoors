@@ -171,8 +171,27 @@ ros2 launch fastlio_terrain_navigation terrain_demo.launch.py exploration:=true
 
 It sends ordinary `NavigateToPose` goals to the same Nav2 action as RViz. The
 goal is always selected from known, non-lethal cells and is at least
-`frontier_clearance_m` (default 0.50 m) from the unknown boundary; an unseen
-map edge is never treated as a traversable target.
+`frontier_clearance_m` (default 0.85 m) from the unknown boundary; an unseen
+map edge is never treated as a traversable target. Candidate reachability also
+erodes the entire known corridor by `path_clearance_m` (default 0.45 m), so a
+point-sized gap is not offered to Nav2 as a route for the rectangular body.
+Current heading is a ranking preference only; it reduces unnecessary initial
+turning without changing which terrain is considered known or traversable.
+
+The explorer repeatedly moves to reachable staging cells with the highest
+nearby unknown-area gain. It blacklists visited, failed, and stagnant frontiers
+instead of retrying one location indefinitely. Watch its latched state with:
+
+```bash
+ros2 topic echo /terrain_explorer/status
+ros2 topic echo /terrain_explorer/complete
+```
+
+`complete: true` means every currently reachable safe frontier has been
+visited or exhausted (or the fixed map contains no unknown cells). If unknown
+terrain remains but no staging cell can satisfy the configured clearance, the
+status reports that condition and completion stays false. New map observations
+automatically resume exploration.
 
 ## Tests
 

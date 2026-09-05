@@ -14,6 +14,7 @@ def generate_launch_description():
     package_share = get_package_share_directory('fastlio_terrain_navigation')
     xacro_file = package_share + '/urdf/x30_terrain.urdf.xacro'
     mapper_params = package_share + '/config/terrain_mapper.yaml'
+    explorer_params = package_share + '/config/terrain_explorer.yaml'
     nav2_params = package_share + '/config/nav2_params.yaml'
     rviz_config = package_share + '/rviz/terrain_navigation.rviz'
     use_sim_time = LaunchConfiguration('use_sim_time')
@@ -32,6 +33,9 @@ def generate_launch_description():
         DeclareLaunchArgument('rviz', default_value='true'),
         DeclareLaunchArgument('exploration', default_value='false'),
         DeclareLaunchArgument('mapper_params', default_value=mapper_params),
+        DeclareLaunchArgument(
+            'explorer_params', default_value=explorer_params
+        ),
         DeclareLaunchArgument('nav2_params', default_value=nav2_params),
         Node(
             package='robot_state_publisher',
@@ -81,7 +85,10 @@ def generate_launch_description():
             name='terrain_explorer',
             output='screen',
             condition=IfCondition(exploration),
-            parameters=[{'use_sim_time': use_sim_time}],
+            parameters=[
+                LaunchConfiguration('explorer_params'),
+                {'use_sim_time': use_sim_time},
+            ],
         ),
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(

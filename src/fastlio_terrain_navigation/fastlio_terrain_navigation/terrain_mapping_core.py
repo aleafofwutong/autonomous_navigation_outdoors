@@ -109,12 +109,22 @@ class ElevationGrid:
         return self.point_count >= self.limits.min_points_per_cell
 
     def world_to_cell(self, x, y):
-        column = np.floor(
-            (np.asarray(x) - self.origin_x) / self.resolution
-        ).astype(np.int64)
-        row = np.floor(
-            (np.asarray(y) - self.origin_y) / self.resolution
-        ).astype(np.int64)
+        def cell_index(values, origin):
+            scaled = (np.asarray(values) - origin) / self.resolution
+            nearest = np.rint(scaled)
+            # Registered clouds commonly use float32. A coordinate that is
+            # mathematically on a cell boundary can consequently arrive a few
+            # ulps below it; raw floor() then aliases adjacent scan lines into
+            # one cell and leaves artificial unknown stripes in flat ground.
+            scaled = np.where(
+                np.isclose(scaled, nearest, rtol=0.0, atol=1e-4),
+                nearest,
+                scaled,
+            )
+            return np.floor(scaled).astype(np.int64)
+
+        column = cell_index(x, self.origin_x)
+        row = cell_index(y, self.origin_y)
         return row, column
 
     def cell_centers(self):

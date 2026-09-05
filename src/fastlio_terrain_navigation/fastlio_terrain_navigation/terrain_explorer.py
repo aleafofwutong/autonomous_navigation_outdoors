@@ -1,51 +1,143 @@
-"""Autonomous frontier explorer for the standalone terrain map."""
+"""Autonomously explore reachable unknown terrain through safe frontiers."""
 
 import math
+import time
 from collections import deque
+from typing import List, Optional, Sequence, Tuple
 
 import numpy as np
 import rclpy
+from action_msgs.msg import GoalStatus
 from geometry_msgs.msg import Point, Quaternion
 from nav2_msgs.action import NavigateToPose
 from nav_msgs.msg import OccupancyGrid, Odometry
 from rclpy.action import ActionClient
 from rclpy.node import Node
-from std_msgs.msg import ColorRGBA
+from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
+from std_msgs.msg import Bool, ColorRGBA, String
 from visualization_msgs.msg import Marker, MarkerArray
 
 
 NEIGHBORS = (
-    (-1, -1), (-1, 0), (-1, 1), (0, -1),
-    (0, 1), (1, -1), (1, 0), (1, 1),
+    (-1, -1),
+    (-1, 0),
+    (-1, 1),
+    (0, -1),
+    (0, 1),
+    (1, -1),
+    (1, 0),
+    (1, 1),
 )
+Candidate = Tuple[float, float, int, int]
+Exclusion = Tuple[float, float, float]
 
 
-def safe_frontier_candidates(
-    grid: OccupancyGrid,
-    robot_x: float,
-    robot_y: float,
-    clearance_m: float,
-    max_cost: int = 70,
-):
-    """Return known-free staging cells and their adjacent unknown cells."""
-    width = int(grid.info.width)
-    height = int(grid.info.height)
-    if width <= 0 or height <= 0 or len(grid.data) != width * height:
-        return []
-    costs = np.asarray(grid.data, dtype=np.int16).reshape(height, width)
-    free = (costs >= 0) & (costs < max_cost)
-    unknown = costs < 0
-    if not np.any(free) or not np.any(unknown):
-        return []
+def _map_cell(
+    grid: OccupancyGrid, x: float, y: float
+) -> Optional[Tuple[int, int]]:
+    resolution = float(grid.info.resolution)
+    if resolution <= 0.0:
+        return None
+    orientation = grid.info.origin.orientation
+    yaw = math.atan2(
+        2.0 * orientation.w * orientation.z,
+        1.0 - 2.0 * orientation.z * orientation.z,
+    )
+    delta_x = x - grid.info.origin.position.x
+    delta_y = y - grid.info.origin.position.y
+    local_x = math.cos(yaw) * delta_x + math.sin(yaw) * delta_y
+    local_y = -math.sin(yaw) * delta_x + math.cos(yaw) * delta_y
 
-    # A breadth-first distance field from unknown cells prevents goals from
-    # being placed on the edge itself. It also avoids assuming anything about
-    # the unobserved side of the map.
-    distance = np.full((height, width), -1, dtype=np.int16)
+    def boundary_safe_floor(value: float) -> int:
+        scaled = value / resolution
+        nearest = round(scaled)
+        if math.isclose(scaled, nearest, rel_tol=0.0, abs_tol=1e-4):
+            scaled = float(nearest)
+        return math.floor(scaled)
+
+    row = boundary_safe_floor(local_y)
+    column = boundary_safe_floor(local_x)
+    if not (
+        0 <= row < int(grid.info.height)
+        and 0 <= column < int(grid.info.width)
+    ):
+        return None
+    return row, column
+
+
+def _map_point(
+    grid: OccupancyGrid, row: int, column: int
+) -> Tuple[float, float]:
+    resolution = float(grid.info.resolution)
+    local_x = (column + 0.5) * resolution
+    local_y = (row + 0.5) * resolution
+    orientation = grid.info.origin.orientation
+    yaw = math.atan2(
+        2.0 * orientation.w * orientation.z,
+        1.0 - 2.0 * orientation.z * orientation.z,
+    )
+    return (
+        grid.info.origin.position.x
+        + math.cos(yaw) * local_x
+        - math.sin(yaw) * local_y,
+        grid.info.origin.position.y
+        + math.sin(yaw) * local_x
+        + math.cos(yaw) * local_y,
+    )
+
+
+def known_cell_count(grid: Optional[OccupancyGrid]) -> int:
+    """Count observed terrain cells, including known obstacles."""
+    if grid is None:
+        return 0
+    return int(np.count_nonzero(np.asarray(grid.data) >= 0))
+
+
+def _distance_field(
+    source: np.ndarray, max_distance: Optional[int] = None
+) -> np.ndarray:
+    """Return an eight-connected distance field in grid cells."""
+    height, width = source.shape
+    distance = np.full((height, width), -1, dtype=np.int32)
     queue = deque()
-    for row, column in zip(*np.nonzero(unknown)):
+    for row, column in zip(*np.nonzero(source)):
+        row = int(row)
+        column = int(column)
         distance[row, column] = 0
-        queue.append((int(row), int(column)))
+        queue.append((row, column))
+    while queue:
+        row, column = queue.popleft()
+        if (
+            max_distance is not None
+            and distance[row, column] >= max_distance
+        ):
+            continue
+        next_distance = int(distance[row, column]) + 1
+        for dy, dx in NEIGHBORS:
+            next_row = row + dy
+            next_column = column + dx
+            if not (0 <= next_row < height and 0 <= next_column < width):
+                continue
+            if distance[next_row, next_column] >= 0:
+                continue
+            distance[next_row, next_column] = next_distance
+            queue.append((next_row, next_column))
+    return distance
+
+
+def _reachable_distance(
+    free: np.ndarray, start: Optional[Tuple[int, int]]
+) -> np.ndarray:
+    """Return safe grid distance only through the robot's free component."""
+    height, width = free.shape
+    distance = np.full((height, width), -1, dtype=np.int32)
+    if not np.any(free) or start is None:
+        return distance
+    start_row, start_column = start
+    if not free[start_row, start_column]:
+        return distance
+    distance[start_row, start_column] = 0
+    queue = deque([(start_row, start_column)])
     while queue:
         row, column = queue.popleft()
         next_distance = int(distance[row, column]) + 1
@@ -54,43 +146,213 @@ def safe_frontier_candidates(
             next_column = column + dx
             if not (0 <= next_row < height and 0 <= next_column < width):
                 continue
-            if distance[next_row, next_column] < 0:
-                distance[next_row, next_column] = next_distance
-                queue.append((next_row, next_column))
+            if not free[next_row, next_column]:
+                continue
+            if distance[next_row, next_column] >= 0:
+                continue
+            if dy and dx and (
+                not free[row, next_column]
+                or not free[next_row, column]
+            ):
+                continue
+            distance[next_row, next_column] = next_distance
+            queue.append((next_row, next_column))
+    return distance
 
-    clearance_cells = max(1, int(math.ceil(clearance_m / grid.info.resolution)))
-    frontier = []
-    for row, column in zip(*np.nonzero(free)):
+
+def _window_sum(
+    integral: np.ndarray,
+    row: int,
+    column: int,
+    radius: int,
+) -> int:
+    height = integral.shape[0] - 1
+    width = integral.shape[1] - 1
+    row_min = max(0, row - radius)
+    row_max = min(height, row + radius + 1)
+    column_min = max(0, column - radius)
+    column_max = min(width, column + radius + 1)
+    return int(
+        integral[row_max, column_max]
+        - integral[row_min, column_max]
+        - integral[row_max, column_min]
+        + integral[row_min, column_min]
+    )
+
+
+def safe_frontier_candidates(
+    grid: OccupancyGrid,
+    robot_x: float,
+    robot_y: float,
+    clearance_m: float,
+    max_cost: int = 70,
+    obstacle_clearance_m: float = 0.45,
+    information_radius_m: float = 2.0,
+    distance_penalty: float = 0.35,
+    min_goal_distance_m: float = 0.0,
+    excluded_points: Sequence[Exclusion] = (),
+    robot_yaw: Optional[float] = None,
+    heading_penalty: float = 0.0,
+    path_clearance_m: float = 0.0,
+) -> List[Candidate]:
+    """Rank safe staging cells on reachable known/unknown boundaries.
+
+    The returned tuple is ``(score, -path_distance, row, column)``. Unknown
+    cells are never returned or traversed, and disconnected free islands are
+    excluded before Nav2 is asked to plan.
+    """
+    width = int(grid.info.width)
+    height = int(grid.info.height)
+    resolution = float(grid.info.resolution)
+    if (
+        width <= 0
+        or height <= 0
+        or resolution <= 0.0
+        or len(grid.data) != width * height
+    ):
+        return []
+    costs = np.asarray(grid.data, dtype=np.int16).reshape(height, width)
+    free = (costs >= 0) & (costs < max_cost)
+    unknown = costs < 0
+    if not np.any(free) or not np.any(unknown):
+        return []
+
+    frontier_clearance = max(1, int(math.ceil(clearance_m / resolution)))
+    obstacle_clearance = max(
+        0, int(math.ceil(obstacle_clearance_m / resolution))
+    )
+    path_clearance = max(
+        0, int(math.ceil(path_clearance_m / resolution))
+    )
+    unknown_distance = _distance_field(
+        unknown, max(frontier_clearance, path_clearance)
+    )
+    occupied_distance = _distance_field(
+        costs >= max_cost, max(obstacle_clearance, path_clearance)
+    )
+    safe_free = free.copy()
+    if path_clearance > 0:
+        safe_free &= (
+            (unknown_distance < 0)
+            | (unknown_distance > path_clearance)
+        )
+        safe_free &= (
+            (occupied_distance < 0)
+            | (occupied_distance > path_clearance)
+        )
+    robot_cell = _map_cell(grid, robot_x, robot_y)
+    reachable_free = safe_free.copy()
+    if (
+        robot_cell is not None
+        and free[robot_cell]
+        and not safe_free[robot_cell]
+        and path_clearance > 0
+    ):
+        # Nav2 may accept a goal up to its xy tolerance closer to a boundary.
+        # Open only a robot-centered patch of measured free space so the next
+        # plan can retreat into the fully eroded component. This cannot bridge
+        # a remote narrow passage or turn unknown cells into traversable ones.
+        start_row, start_column = robot_cell
+        row_min = max(0, start_row - path_clearance)
+        row_max = min(height, start_row + path_clearance + 1)
+        column_min = max(0, start_column - path_clearance)
+        column_max = min(width, start_column + path_clearance + 1)
+        rows, columns = np.ogrid[
+            row_min:row_max, column_min:column_max
+        ]
+        local_disc = (
+            (rows - start_row) ** 2 + (columns - start_column) ** 2
+            <= path_clearance * path_clearance
+        )
+        reachable_free[
+            row_min:row_max, column_min:column_max
+        ] |= (
+            free[row_min:row_max, column_min:column_max]
+            & local_disc
+        )
+    reachable = _reachable_distance(reachable_free, robot_cell)
+    if not np.any(reachable >= 0):
+        return []
+    candidate_mask = (
+        safe_free
+        & (reachable >= 0)
+        & (unknown_distance == frontier_clearance)
+    )
+    if obstacle_clearance > 0:
+        candidate_mask &= (
+            (occupied_distance < 0)
+            | (occupied_distance > obstacle_clearance)
+        )
+
+    unknown_values = unknown.astype(np.int32)
+    integral = np.pad(unknown_values, ((1, 0), (1, 0)))
+    integral = integral.cumsum(axis=0).cumsum(axis=1)
+    information_radius = max(
+        frontier_clearance + 1,
+        int(math.ceil(information_radius_m / resolution)),
+    )
+    candidates: List[Candidate] = []
+    for row, column in zip(*np.nonzero(candidate_mask)):
         row = int(row)
         column = int(column)
-        if distance[row, column] < clearance_cells:
+        x, y = _map_point(grid, row, column)
+        direct_distance = math.hypot(x - robot_x, y - robot_y)
+        if direct_distance < min_goal_distance_m:
             continue
-        unknown_neighbors = []
-        for dy, dx in NEIGHBORS:
+        if any(
+            math.hypot(x - excluded_x, y - excluded_y) < radius
+            for excluded_x, excluded_y, radius in excluded_points
+        ):
+            continue
+        path_distance = float(reachable[row, column]) * resolution
+        information_cells = _window_sum(
+            integral, row, column, information_radius
+        )
+        information_area = information_cells * resolution * resolution
+        score = information_area - distance_penalty * path_distance
+        if robot_yaw is not None and heading_penalty > 0.0:
+            target_yaw = math.atan2(y - robot_y, x - robot_x)
+            heading_error = math.atan2(
+                math.sin(target_yaw - robot_yaw),
+                math.cos(target_yaw - robot_yaw),
+            )
+            score -= heading_penalty * abs(heading_error)
+        candidates.append((score, -path_distance, row, column))
+    candidates.sort(reverse=True)
+    return candidates
+
+
+def point_is_traversable(
+    grid: OccupancyGrid,
+    x: float,
+    y: float,
+    max_cost: int,
+    obstacle_clearance_m: float,
+) -> bool:
+    """Recheck an active goal against newly observed terrain obstacles."""
+    cell = _map_cell(grid, x, y)
+    if cell is None:
+        return False
+    height = int(grid.info.height)
+    width = int(grid.info.width)
+    costs = np.asarray(grid.data, dtype=np.int16).reshape(height, width)
+    row, column = cell
+    if not (0 <= costs[row, column] < max_cost):
+        return False
+    radius = int(
+        math.ceil(obstacle_clearance_m / float(grid.info.resolution))
+    )
+    for dy in range(-radius, radius + 1):
+        for dx in range(-radius, radius + 1):
+            if dx * dx + dy * dy > radius * radius:
+                continue
             next_row = row + dy
             next_column = column + dx
-            if (
-                0 <= next_row < height
-                and 0 <= next_column < width
-                and unknown[next_row, next_column]
-            ):
-                unknown_neighbors.append((next_row, next_column))
-        # The unknown boundary is reached after the safety band, not at the
-        # goal cell. Search a short band behind it for a useful vantage point.
-        if unknown_neighbors or distance[row, column] == clearance_cells:
-            center_x = grid.info.origin.position.x + (
-                column + 0.5
-            ) * grid.info.resolution
-            center_y = grid.info.origin.position.y + (
-                row + 0.5
-            ) * grid.info.resolution
-            distance_to_robot = math.hypot(center_x - robot_x, center_y - robot_y)
-            gain = len(unknown_neighbors) + 0.25 * max(
-                0, 8 - int(distance[row, column])
-            )
-            frontier.append((gain, -distance_to_robot, row, column))
-    frontier.sort(reverse=True)
-    return frontier
+            if not (0 <= next_row < height and 0 <= next_column < width):
+                continue
+            if costs[next_row, next_column] >= max_cost:
+                return False
+    return True
 
 
 class TerrainExplorer(Node):
@@ -99,79 +361,274 @@ class TerrainExplorer(Node):
         self.declare_parameter('costmap_topic', '/terrain_map/costmap')
         self.declare_parameter('odometry_topic', '/terrain/odometry_3d')
         self.declare_parameter('action_name', '/navigate_to_pose')
-        self.declare_parameter('frontier_clearance_m', 0.50)
-        self.declare_parameter('goal_replan_period', 3.0)
-        self.declare_parameter('goal_timeout_s', 90.0)
+        self.declare_parameter('frontier_clearance_m', 0.85)
+        self.declare_parameter('obstacle_clearance_m', 0.50)
+        self.declare_parameter('path_clearance_m', 0.45)
+        self.declare_parameter('information_radius_m', 2.0)
+        self.declare_parameter('distance_penalty', 0.35)
+        self.declare_parameter('heading_penalty', 0.80)
+        self.declare_parameter('min_goal_distance_m', 0.75)
+        self.declare_parameter('goal_replan_period_s', 2.0)
+        self.declare_parameter('goal_timeout_s', 120.0)
+        self.declare_parameter('action_response_timeout_s', 15.0)
+        self.declare_parameter('visited_goal_radius_m', 0.90)
+        self.declare_parameter('failed_goal_radius_m', 1.75)
+        self.declare_parameter('stagnant_goal_radius_m', 2.50)
+        self.declare_parameter('min_map_gain_cells', 25)
+        self.declare_parameter('minimum_known_cells', 100)
+        self.declare_parameter('completion_confirmations', 5)
         self.declare_parameter('max_cost', 70)
         self.declare_parameter('enabled', True)
 
-        self.grid = None
+        map_qos = QoSProfile(
+            depth=1,
+            reliability=ReliabilityPolicy.RELIABLE,
+            durability=DurabilityPolicy.TRANSIENT_LOCAL,
+        )
+        status_qos = QoSProfile(
+            depth=1,
+            reliability=ReliabilityPolicy.RELIABLE,
+            durability=DurabilityPolicy.TRANSIENT_LOCAL,
+        )
+        self.grid: Optional[OccupancyGrid] = None
         self.robot_x = 0.0
         self.robot_y = 0.0
+        self.robot_yaw = 0.0
+        self.pose_received = False
         self.active_goal = None
-        self.goal_started = None
+        self.cancel_pending = False
+        self.goal_request_future = None
+        self.goal_request_started = 0.0
+        self.goal_started = 0.0
+        self.goal_target: Optional[Tuple[float, float]] = None
+        self.goal_known_start = 0
         self.last_plan_time = 0.0
-        self.costmap_sub = self.create_subscription(
+        self.visited_goals: List[Tuple[float, float]] = []
+        self.failed_goals: List[Tuple[float, float]] = []
+        self.no_candidate_cycles = 0
+        self.exploration_complete = False
+        self.completion_known_cells = 0
+        self.last_status = ''
+
+        self.create_subscription(
             OccupancyGrid,
-            self.get_parameter('costmap_topic').value,
+            str(self.get_parameter('costmap_topic').value),
             self._costmap_callback,
-            1,
+            map_qos,
         )
         self.create_subscription(
             Odometry,
-            self.get_parameter('odometry_topic').value,
+            str(self.get_parameter('odometry_topic').value),
             self._odometry_callback,
             10,
         )
         self.action_client = ActionClient(
-            self, NavigateToPose, self.get_parameter('action_name').value
+            self,
+            NavigateToPose,
+            str(self.get_parameter('action_name').value),
         )
         self.marker_pub = self.create_publisher(
             MarkerArray, '/terrain_explorer/frontiers', 1
         )
+        self.status_pub = self.create_publisher(
+            String, '/terrain_explorer/status', status_qos
+        )
+        self.complete_pub = self.create_publisher(
+            Bool, '/terrain_explorer/complete', status_qos
+        )
         self.create_timer(1.0, self._tick)
+        self._set_complete(False)
+        self._publish_status('waiting_for_map')
 
     def _costmap_callback(self, message):
         self.grid = message
+        current_known = known_cell_count(message)
+        minimum_gain = int(self.get_parameter('min_map_gain_cells').value)
+        if (
+            self.exploration_complete
+            and current_known >= self.completion_known_cells + minimum_gain
+        ):
+            self.no_candidate_cycles = 0
+            self._set_complete(False)
+            self._publish_status('map_expanded; resuming')
 
     def _odometry_callback(self, message):
-        self.robot_x = message.pose.pose.position.x
-        self.robot_y = message.pose.pose.position.y
+        pose = message.pose.pose
+        self.robot_x = pose.position.x
+        self.robot_y = pose.position.y
+        orientation = pose.orientation
+        self.robot_yaw = math.atan2(
+            2.0 * (
+                orientation.w * orientation.z
+                + orientation.x * orientation.y
+            ),
+            1.0 - 2.0 * (
+                orientation.y * orientation.y
+                + orientation.z * orientation.z
+            ),
+        )
+        self.pose_received = True
+
+    def _publish_status(self, status: str):
+        if status == self.last_status:
+            return
+        self.last_status = status
+        self.status_pub.publish(String(data=status))
+        self.get_logger().info(status)
+
+    def _set_complete(self, complete: bool):
+        self.exploration_complete = complete
+        self.complete_pub.publish(Bool(data=complete))
+
+    def _excluded_points(self) -> List[Exclusion]:
+        visited_radius = float(
+            self.get_parameter('visited_goal_radius_m').value
+        )
+        failed_radius = float(
+            self.get_parameter('failed_goal_radius_m').value
+        )
+        exclusions = [
+            (x, y, visited_radius) for x, y in self.visited_goals
+        ]
+        exclusions.extend(
+            (x, y, failed_radius) for x, y in self.failed_goals
+        )
+        return exclusions
 
     def _tick(self):
-        if not self.get_parameter('enabled').value or self.grid is None:
+        if not bool(self.get_parameter('enabled').value):
+            self._publish_status('disabled')
             return
-        now = self.get_clock().now().nanoseconds * 1e-9
+        if self.grid is None:
+            self._publish_status('waiting_for_map')
+            return
+        if not self.pose_received:
+            self._publish_status('waiting_for_odometry')
+            return
+
+        now = time.monotonic()
+        if self.goal_request_future is not None:
+            timeout = float(
+                self.get_parameter('action_response_timeout_s').value
+            )
+            if now - self.goal_request_started > timeout:
+                stale_future = self.goal_request_future
+                self.goal_request_future = None
+                stale_future.cancel()
+                self._record_failed_goal(False)
+                self._publish_status('goal response timed out; replanning')
+            return
+
         if self.active_goal is not None:
-            if self.goal_started is not None and now - self.goal_started > float(
-                self.get_parameter('goal_timeout_s').value
-            ):
-                self.get_logger().warning('frontier goal timed out; canceling')
-                self.active_goal.cancel_goal_async()
-                self.active_goal = None
+            self._monitor_active_goal(now)
             return
-        if now - self.last_plan_time < float(
-            self.get_parameter('goal_replan_period').value
+        if self.exploration_complete:
+            return
+        period = float(
+            self.get_parameter('goal_replan_period_s').value
+        )
+        if now - self.last_plan_time < period:
+            return
+        self.last_plan_time = now
+        self._plan_next_goal()
+
+    def _monitor_active_goal(self, now: float):
+        if self.cancel_pending or self.goal_target is None:
+            return
+        timeout = float(self.get_parameter('goal_timeout_s').value)
+        if now - self.goal_started > timeout:
+            self._cancel_active_goal('frontier goal timed out')
+            return
+        if not point_is_traversable(
+            self.grid,
+            self.goal_target[0],
+            self.goal_target[1],
+            int(self.get_parameter('max_cost').value),
+            float(self.get_parameter('obstacle_clearance_m').value),
         ):
-            return
+            self._cancel_active_goal('frontier goal became unsafe')
+
+    def _plan_next_goal(self):
         candidates = safe_frontier_candidates(
             self.grid,
             self.robot_x,
             self.robot_y,
             float(self.get_parameter('frontier_clearance_m').value),
             int(self.get_parameter('max_cost').value),
+            float(self.get_parameter('obstacle_clearance_m').value),
+            float(self.get_parameter('information_radius_m').value),
+            float(self.get_parameter('distance_penalty').value),
+            float(self.get_parameter('min_goal_distance_m').value),
+            self._excluded_points(),
+            self.robot_yaw,
+            float(self.get_parameter('heading_penalty').value),
+            float(self.get_parameter('path_clearance_m').value),
         )
         self._publish_markers(candidates)
-        self.last_plan_time = now
         if not candidates:
+            unexcluded = safe_frontier_candidates(
+                self.grid,
+                self.robot_x,
+                self.robot_y,
+                float(self.get_parameter('frontier_clearance_m').value),
+                int(self.get_parameter('max_cost').value),
+                float(self.get_parameter('obstacle_clearance_m').value),
+                float(self.get_parameter('information_radius_m').value),
+                float(self.get_parameter('distance_penalty').value),
+                float(self.get_parameter('min_goal_distance_m').value),
+                (),
+                self.robot_yaw,
+                float(self.get_parameter('heading_penalty').value),
+                float(self.get_parameter('path_clearance_m').value),
+            )
+            self._handle_no_candidates(bool(unexcluded))
             return
-        _gain, _distance, row, column = candidates[0]
-        x = self.grid.info.origin.position.x + (
-            column + 0.5
-        ) * self.grid.info.resolution
-        y = self.grid.info.origin.position.y + (
-            row + 0.5
-        ) * self.grid.info.resolution
+        self.no_candidate_cycles = 0
+        _score, _negative_distance, row, column = candidates[0]
+        x, y = _map_point(self.grid, row, column)
+        self._send_goal(x, y, candidates[0])
+
+    def _handle_no_candidates(self, safe_frontiers_exhausted: bool):
+        known = known_cell_count(self.grid)
+        minimum_known = int(
+            self.get_parameter('minimum_known_cells').value
+        )
+        if known < minimum_known:
+            self._publish_status(
+                'waiting for initial terrain observations (%d/%d)'
+                % (known, minimum_known)
+            )
+            return
+        has_unknown = any(value < 0 for value in self.grid.data)
+        if has_unknown and not safe_frontiers_exhausted:
+            self.no_candidate_cycles = 0
+            clearance = float(
+                self.get_parameter('frontier_clearance_m').value
+            )
+            self._publish_status(
+                'unknown terrain remains, but no reachable frontier has '
+                '%.2f m safety clearance' % clearance
+            )
+            return
+        self.no_candidate_cycles += 1
+        required = max(
+            1, int(self.get_parameter('completion_confirmations').value)
+        )
+        self._publish_status(
+            'no unvisited reachable frontier (%d/%d)'
+            % (self.no_candidate_cycles, required)
+        )
+        if self.no_candidate_cycles >= required:
+            self.completion_known_cells = known
+            self._set_complete(True)
+            self._publish_status(
+                'exploration complete: %d terrain cells observed' % known
+            )
+
+    def _send_goal(self, x: float, y: float, candidate: Candidate):
+        if not self.action_client.server_is_ready():
+            self._publish_status('waiting_for_nav2_action_server')
+            return
         yaw = math.atan2(y - self.robot_y, x - self.robot_x)
         goal = NavigateToPose.Goal()
         goal.pose.header.frame_id = self.grid.header.frame_id or 'map'
@@ -181,57 +638,176 @@ class TerrainExplorer(Node):
         goal.pose.pose.orientation = Quaternion(
             z=math.sin(yaw * 0.5), w=math.cos(yaw * 0.5)
         )
-        if not self.action_client.wait_for_server(timeout_sec=0.2):
-            return
-        self.get_logger().info(
-            'exploring safe frontier staging cell (%.2f, %.2f), clearance %.2f m'
-            % (x, y, float(self.get_parameter('frontier_clearance_m').value))
-        )
-        future = self.action_client.send_goal_async(
+        self.goal_target = (x, y)
+        self.goal_known_start = known_cell_count(self.grid)
+        self.goal_request_started = time.monotonic()
+        self.goal_request_future = self.action_client.send_goal_async(
             goal, feedback_callback=self._feedback_callback
         )
-        future.add_done_callback(self._goal_response_callback)
+        self.goal_request_future.add_done_callback(
+            self._goal_response_callback
+        )
+        self._publish_status(
+            'sending frontier goal x=%.2f y=%.2f score=%.2f path=%.2f m'
+            % (x, y, candidate[0], -candidate[1])
+        )
+
+    def _cancel_active_goal(self, reason: str):
+        self.cancel_pending = True
+        self._publish_status(reason + '; canceling')
+        future = self.active_goal.cancel_goal_async()
+        future.add_done_callback(self._cancel_response_callback)
+
+    def _cancel_response_callback(self, future):
+        try:
+            response = future.result()
+        except Exception as error:
+            self.get_logger().warning(
+                'goal cancellation failed: %s' % error
+            )
+            self.cancel_pending = False
+            return
+        if not response.goals_canceling:
+            self.get_logger().warning('Nav2 did not accept cancellation')
+            self.cancel_pending = False
 
     def _goal_response_callback(self, future):
-        goal_handle = future.result()
+        if future is not self.goal_request_future:
+            return
+        self.goal_request_future = None
+        try:
+            goal_handle = future.result()
+        except Exception as error:
+            self.get_logger().warning(
+                'frontier goal request failed: %s' % error
+            )
+            self._record_failed_goal(False)
+            return
         if not goal_handle.accepted:
-            self.get_logger().warning('frontier goal rejected')
+            self._publish_status('frontier goal rejected')
+            self._record_failed_goal(False)
             return
         self.active_goal = goal_handle
-        self.goal_started = self.get_clock().now().nanoseconds * 1e-9
+        self.cancel_pending = False
+        self.goal_started = time.monotonic()
         result_future = goal_handle.get_result_async()
         result_future.add_done_callback(self._goal_result_callback)
+        self._publish_status('navigating_to_frontier')
 
-    def _goal_result_callback(self, _future):
+    def _goal_result_callback(self, future):
+        try:
+            status = future.result().status
+        except Exception as error:
+            self.get_logger().warning(
+                'frontier result unavailable: %s' % error
+            )
+            status = GoalStatus.STATUS_UNKNOWN
+        known_after = known_cell_count(self.grid)
+        gain = max(0, known_after - self.goal_known_start)
+        minimum_gain = int(
+            self.get_parameter('min_map_gain_cells').value
+        )
+        succeeded = status == GoalStatus.STATUS_SUCCEEDED
+        if succeeded and gain >= minimum_gain:
+            if self.goal_target is not None:
+                self.visited_goals.append(self.goal_target)
+            self._publish_status(
+                'frontier reached; discovered %d terrain cells' % gain
+            )
+        else:
+            stagnant = succeeded and gain < minimum_gain
+            self._record_failed_goal(stagnant)
+            self._publish_status(
+                'frontier exhausted: status=%d map_gain=%d' % (status, gain)
+            )
         self.active_goal = None
-        self.goal_started = None
+        self.cancel_pending = False
+        self.goal_target = None
+        self.goal_started = 0.0
         self.last_plan_time = 0.0
 
-    def _feedback_callback(self, _feedback):
-        pass
+    def _record_failed_goal(self, stagnant: bool):
+        if self.goal_target is None:
+            return
+        self.failed_goals.append(self.goal_target)
+        if stagnant:
+            # Several entries enlarge only genuinely uninformative frontiers.
+            failed_radius = float(
+                self.get_parameter('failed_goal_radius_m').value
+            )
+            stagnant_radius = float(
+                self.get_parameter('stagnant_goal_radius_m').value
+            )
+            if stagnant_radius > failed_radius:
+                angle_count = 8
+                ring_radius = stagnant_radius - failed_radius
+                for index in range(angle_count):
+                    angle = 2.0 * math.pi * index / angle_count
+                    self.failed_goals.append((
+                        self.goal_target[0]
+                        + ring_radius * math.cos(angle),
+                        self.goal_target[1]
+                        + ring_radius * math.sin(angle),
+                    ))
+        self.failed_goals = self.failed_goals[-256:]
+        self.goal_target = None
+        self.last_plan_time = 0.0
 
-    def _publish_markers(self, candidates):
+    def _feedback_callback(self, feedback_message):
+        del feedback_message
+
+    def _publish_markers(self, candidates: Sequence[Candidate]):
+        header = self.grid.header
+        if not header.frame_id:
+            header.frame_id = 'map'
         markers = MarkerArray()
-        frontier_marker = Marker()
-        frontier_marker.header = self.grid.header
-        frontier_marker.ns = 'safe_frontiers'
-        frontier_marker.id = 0
-        frontier_marker.type = Marker.POINTS
-        frontier_marker.action = Marker.ADD
-        frontier_marker.scale.x = 0.08
-        frontier_marker.scale.y = 0.08
-        frontier_marker.color = ColorRGBA(r=0.1, g=0.9, b=0.25, a=0.9)
-        for _gain, _distance, row, column in candidates:
-            frontier_marker.points.append(Point(
-                x=self.grid.info.origin.position.x + (
-                    column + 0.5
-                ) * self.grid.info.resolution,
-                y=self.grid.info.origin.position.y + (
-                    row + 0.5
-                ) * self.grid.info.resolution,
-                z=0.05,
-            ))
-        markers.markers.append(frontier_marker)
+
+        frontiers = Marker()
+        frontiers.header = header
+        frontiers.ns = 'safe_reachable_frontiers'
+        frontiers.id = 0
+        frontiers.type = Marker.POINTS
+        frontiers.action = Marker.ADD
+        frontiers.scale.x = 0.08
+        frontiers.scale.y = 0.08
+        frontiers.color = ColorRGBA(r=0.1, g=0.9, b=0.25, a=0.9)
+        for _score, _distance, row, column in candidates[:1500]:
+            x, y = _map_point(self.grid, row, column)
+            frontiers.points.append(Point(x=x, y=y, z=0.05))
+        markers.markers.append(frontiers)
+
+        blocked = Marker()
+        blocked.header = header
+        blocked.ns = 'exhausted_frontiers'
+        blocked.id = 1
+        blocked.type = Marker.SPHERE_LIST
+        blocked.action = Marker.ADD
+        blocked.scale.x = 0.16
+        blocked.scale.y = 0.16
+        blocked.scale.z = 0.16
+        blocked.color = ColorRGBA(r=0.9, g=0.15, b=0.1, a=0.85)
+        for x, y in self.failed_goals[-256:]:
+            blocked.points.append(Point(x=x, y=y, z=0.10))
+        markers.markers.append(blocked)
+
+        target = Marker()
+        target.header = header
+        target.ns = 'active_frontier_goal'
+        target.id = 2
+        target.type = Marker.SPHERE
+        target.scale.x = 0.24
+        target.scale.y = 0.24
+        target.scale.z = 0.24
+        target.color = ColorRGBA(r=1.0, g=0.75, b=0.05, a=0.95)
+        if self.goal_target is None:
+            target.action = Marker.DELETE
+        else:
+            target.action = Marker.ADD
+            target.pose.position = Point(
+                x=self.goal_target[0], y=self.goal_target[1], z=0.12
+            )
+            target.pose.orientation.w = 1.0
+        markers.markers.append(target)
         self.marker_pub.publish(markers)
 
 
@@ -244,4 +820,5 @@ def main(args=None):
         pass
     finally:
         node.destroy_node()
-        rclpy.shutdown()
+        if rclpy.ok():
+            rclpy.shutdown()

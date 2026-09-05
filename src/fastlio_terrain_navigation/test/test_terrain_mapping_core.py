@@ -135,6 +135,26 @@ def test_robot_self_filter_hole_is_filled_from_ground_annulus():
     assert grid.cost[row, column] < LETHAL_COST
 
 
+def test_float32_scan_lines_do_not_leave_unknown_grid_stripes():
+    grid = ElevationGrid(
+        resolution=0.1,
+        width=400,
+        height=400,
+        origin_x=-20.0,
+        origin_y=-20.0,
+        limits=TerrainLimits(),
+    )
+    coordinates = np.arange(-4.0, -2.0, 0.1).astype(np.float32)
+    x, y = np.meshgrid(coordinates, coordinates)
+    points = np.column_stack((
+        x.ravel(), y.ravel(), np.zeros(x.size, dtype=np.float32)
+    ))
+
+    grid.update(points)
+
+    assert np.count_nonzero(grid.known) == points.shape[0]
+
+
 def test_voxel_downsample_returns_centroid():
     points = np.array([
         [0.01, 0.01, 0.01],

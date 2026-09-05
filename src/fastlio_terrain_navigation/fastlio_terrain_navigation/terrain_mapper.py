@@ -1,6 +1,7 @@
 """Build persistent 2.5D terrain layers from a registered FAST-LIO cloud."""
 
 from dataclasses import replace
+import math
 
 import numpy as np
 import rclpy
@@ -217,7 +218,8 @@ class TerrainMapper(Node):
         self.grid.fill_robot_footprint(
             float(self.sensor_position[0]),
             float(self.sensor_position[1]),
-            float(self.get_parameter('self_filter_radius').value),
+            float(self.get_parameter('self_filter_radius').value)
+            + self.grid.resolution / math.sqrt(2.0),
         )
         self.cloud_count += 1
         publish_every = max(
@@ -366,4 +368,5 @@ def main(args=None):
         pass
     finally:
         node.destroy_node()
-        rclpy.shutdown()
+        if rclpy.ok():
+            rclpy.shutdown()
