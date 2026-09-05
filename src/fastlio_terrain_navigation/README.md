@@ -147,7 +147,17 @@ ros2 topic pub --once /controller_selector std_msgs/msg/String "{data: DWB}"
 ros2 topic pub --once /controller_selector std_msgs/msg/String "{data: FollowPath}"
 ```
 
-The behavior tree replans at 1 Hz. A new goal interrupts the current action.
+The `NavigateToPose` behavior tree follows the stable-path strategy used by
+[GENISOM RoamerX Open](https://github.com/zsibot/genisom_roamerx_open) and the
+upstream Nav2 consistent-replanning tree. It checks at 2 Hz, but computes a new
+global path only when the goal changes, the current path becomes invalid, or
+the path reaches its 10 second refresh interval. This avoids resetting MPPI
+with an equivalent path every second while still reacting quickly when the
+terrain costmap blocks the route. A new goal interrupts the current action.
+
+RoamerX's `1.5 m/s` speed limit, narrow footprint, and 2D laser-only costmap
+are intentionally not copied: this package keeps the measured-terrain layers,
+the conservative X30 velocity limits, and the X30 collision envelope.
 For plugin parameter changes that Nav2 reports as startup-only, cancel the
 current goal, update `config/nav2_params.yaml`, and restart the Nav2 stack.
 TEB is intentionally not configured because it is not installed in the target
