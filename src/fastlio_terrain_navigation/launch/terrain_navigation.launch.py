@@ -22,8 +22,9 @@ def generate_launch_description():
     start_nav2 = LaunchConfiguration('start_nav2')
     start_rviz = LaunchConfiguration('rviz')
     exploration = LaunchConfiguration('exploration')
+    robot_description_file = LaunchConfiguration('robot_description_file')
     robot_description = ParameterValue(
-        Command(['xacro ', xacro_file]), value_type=str
+        Command(['xacro ', robot_description_file]), value_type=str
     )
 
     return LaunchDescription([
@@ -32,6 +33,9 @@ def generate_launch_description():
         DeclareLaunchArgument('start_nav2', default_value='true'),
         DeclareLaunchArgument('rviz', default_value='true'),
         DeclareLaunchArgument('exploration', default_value='false'),
+        DeclareLaunchArgument(
+            'robot_description_file', default_value=xacro_file
+        ),
         DeclareLaunchArgument('mapper_params', default_value=mapper_params),
         DeclareLaunchArgument(
             'explorer_params', default_value=explorer_params

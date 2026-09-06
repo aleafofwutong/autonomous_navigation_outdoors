@@ -19,6 +19,7 @@ setup(
         (os.path.join('share', package_name, 'launch'), glob('launch/*.launch.py')),
         (os.path.join('share', package_name, 'rviz'), glob('rviz/*.rviz')),
         (os.path.join('share', package_name, 'urdf'), glob('urdf/*.xacro')),
+        (os.path.join('share', package_name, 'worlds'), glob('worlds/*.world')),
     ],
     install_requires=['setuptools'],
     zip_safe=True,
@@ -34,6 +35,9 @@ setup(
             'terrain_path_projector = fastlio_terrain_navigation.terrain_path_projector:main',
             'terrain_simulator = fastlio_terrain_navigation.terrain_simulator:main',
             'terrain_explorer = fastlio_terrain_navigation.terrain_explorer:main',
+            'registered_cloud_bridge = fastlio_terrain_navigation.registered_cloud_bridge:main',
+            'gazebo_terrain_sensor = fastlio_terrain_navigation.gazebo_terrain_sensor:main',
+            'gazebo_motion_bridge = fastlio_terrain_navigation.gazebo_motion_bridge:main',
         ],
     },
 )

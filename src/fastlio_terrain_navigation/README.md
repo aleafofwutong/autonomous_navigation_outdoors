@@ -193,6 +193,25 @@ terrain remains but no staging cell can satisfy the configured clearance, the
 status reports that condition and completion stays false. New map observations
 automatically resume exploration.
 
+## Gazebo terrain simulation
+
+Gazebo Classic can run the X30 model with a simulated 32-line 3D lidar,
+six-degree-of-freedom ground-truth odometry, Nav2 and autonomous exploration:
+
+```bash
+ros2 launch fastlio_terrain_navigation gazebo_terrain_demo.launch.py
+```
+
+Set `gui:=false` for a headless run, `rviz:=false` to disable RViz, or
+`exploration:=false` to drive manually through `/cmd_vel`. The finite world
+contains a traversable ramp, a 25 cm step, a 42 degree ramp, a wall, an
+overhang and a floor opening for cliff detection. Gazebo publishes lidar data
+in `lidar_link`; `registered_cloud_bridge` transforms it into the `map` frame
+before the existing filter, voxel grid and elevation layers process it. A
+Gazebo-pose-driven surface sampler supplements the sparse Ray returns only
+inside the current 7 m sensor radius, so exploration never receives the full
+world in advance.
+
 ## Tests
 
 ```bash
