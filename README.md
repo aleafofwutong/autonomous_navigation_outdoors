@@ -31,7 +31,7 @@ base_footprint → base_link
 
 TF 所有权不能重复：mapping 由 SLAM Toolbox 发布 `map → odom`；navigation 由 AMCL 发布；仿真器或真实底盘发布 `odom → base_footprint`。
 
-导航控制默认使用 Nav2 MPPI 的 `DiffDrive` 模型；当前采用 `batch_size=600`、22 个预测步、2 次迭代，并关闭轨迹可视化。Nav2 同时预加载 MPPI、Regulated Pure Pursuit（RPP）和 DWB 三种局部规划器，以及 NavFn、Theta* 和 Smac 2D 三种全局规划器。行为树中的 selector 通过 `/controller_selector` 和 `/planner_selector` 接收控制面板选择，因此不需要重启 Nav2 才能切换算法。3D 点云 `/lidar/points` 只进入局部 `VoxelLayer` 做近场避障；`/scan` 仍由点云切片生成，供 SLAM Toolbox、AMCL 和地图匹配使用。
+导航控制默认使用 Nav2 MPPI 的 `DiffDrive` 模型；当前采用 `batch_size=600`、28 个预测步、2 次迭代，并关闭轨迹可视化。2.8 秒预测时域和更宽的角速度采样用于覆盖楼梯出口后的连续转弯；进展检查同时统计平移和偏航变化，不会把必要的原地对准误判为卡死。Nav2 同时预加载 MPPI、Regulated Pure Pursuit（RPP）和 DWB 三种局部规划器，以及 NavFn、Theta* 和 Smac 2D 三种全局规划器。行为树中的 selector 通过 `/controller_selector` 和 `/planner_selector` 接收控制面板选择，因此不需要重启 Nav2 才能切换算法。默认 MPPI/RPP 确实返回失败时，行为树会让 DWB 继续跟踪同一条剩余路径；仍然失败才进入清图恢复。3D 点云 `/lidar/points` 只进入局部 `VoxelLayer` 做近场避障；`/scan` 仍由点云切片生成，供 SLAM Toolbox、AMCL 和地图匹配使用。
 
 ### 局部 / 全局规划器调参面板
 

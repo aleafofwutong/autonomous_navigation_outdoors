@@ -29,10 +29,12 @@ class NavigationBehaviorTreesTest(unittest.TestCase):
         self.assertLessEqual(
             float(smoothers[0].attrib["max_smoothing_duration"]), 0.15
         )
-        self.assertEqual(len(followers), 1)
+        self.assertEqual(len(followers), 2)
         self.assertEqual(followers[0].attrib["path"], "{path}")
-        self.assertEqual(planners[0].attrib["planner_id"], "{selected_planner}")
         self.assertEqual(followers[0].attrib["controller_id"], "{selected_controller}")
+        self.assertEqual(followers[1].attrib["path"], "{path}")
+        self.assertEqual(followers[1].attrib["controller_id"], "DWB")
+        self.assertEqual(planners[0].attrib["planner_id"], "{selected_planner}")
         self.assertEqual(len(root.findall(".//PlannerSelector")), 1)
         self.assertEqual(len(root.findall(".//ControllerSelector")), 1)
 
@@ -75,8 +77,30 @@ class NavigationBehaviorTreesTest(unittest.TestCase):
             controller["general_goal_checker"]["xy_goal_tolerance"],
         )
         self.assertGreaterEqual(
-            controller["progress_checker"]["movement_time_allowance"], 15.0
+            controller["progress_checker"]["movement_time_allowance"], 8.0
         )
+        self.assertLessEqual(
+            controller["progress_checker"]["movement_time_allowance"], 12.0
+        )
+        self.assertEqual(
+            controller["progress_checker"]["plugin"],
+            "nav2_controller::PoseProgressChecker",
+        )
+        self.assertLessEqual(
+            controller["progress_checker"]["required_movement_angle"], 0.20
+        )
+
+    def test_to_pose_keeps_valid_path_and_falls_back_to_dwb(self):
+        for filename in (
+            "navigate_to_pose_with_smoothing.xml",
+            "navigate_to_pose_with_selectors.xml",
+        ):
+            root = ET.parse(BEHAVIOR_TREE_DIRECTORY / filename).getroot()
+            self.assertEqual(len(root.findall(".//PathExpiringTimer")), 1)
+            self.assertEqual(len(root.findall(".//IsPathValid")), 1)
+            followers = root.findall(".//FollowPath")
+            self.assertEqual(followers[0].attrib["controller_id"], "{selected_controller}")
+            self.assertEqual(followers[1].attrib["controller_id"], "DWB")
 
     def test_all_configured_plugins_have_bt_selectable_ids(self):
         parameters = yaml.safe_load(NAV2_PARAMS.read_text(encoding="utf-8"))

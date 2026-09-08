@@ -86,12 +86,13 @@ def _p(server, name, label, group, typical, minimum, maximum, step, description,
 CONTROLLER_COMMON: Tuple[ParameterSpec, ...] = (
     _p(CONTROLLER_SERVER, 'controller_frequency', '控制频率', '控制循环', 10.0, 2.0, 30.0, 1.0, '局部控制器每秒计算次数。'),
     _p(CONTROLLER_SERVER, 'failure_tolerance', '瞬时失败容忍', '控制循环', 0.5, 0.0, 2.0, 0.05, '短暂无法生成速度指令时允许继续的秒数。'),
-    _p(CONTROLLER_SERVER, 'progress_checker.required_movement_radius', '进展位移', '进展检查', 0.10, 0.02, 0.50, 0.01, '在时间窗口内判定为有进展所需的最小位移。'),
-    _p(CONTROLLER_SERVER, 'progress_checker.movement_time_allowance', '进展窗口', '进展检查', 15.0, 3.0, 60.0, 1.0, '允许机器人完成进展位移的时间。'),
+    _p(CONTROLLER_SERVER, 'progress_checker.required_movement_radius', '进展位移', '进展检查', 0.05, 0.02, 0.50, 0.01, '在时间窗口内判定为有进展所需的最小位移。'),
+    _p(CONTROLLER_SERVER, 'progress_checker.required_movement_angle', '进展转角', '进展检查', 0.15, 0.05, 1.57, 0.05, '在时间窗口内转过该角度也视为有效进展，单位 rad。'),
+    _p(CONTROLLER_SERVER, 'progress_checker.movement_time_allowance', '进展窗口', '进展检查', 10.0, 3.0, 60.0, 1.0, '允许机器人完成进展位移或转角的时间；超时后切换备用控制器。'),
 )
 
 MPPI_PARAMETERS: Tuple[ParameterSpec, ...] = (
-    _p(CONTROLLER_SERVER, 'FollowPath.time_steps', '预测步数', 'MPPI 预算', 22, 10, 60, 1, '预测轨迹包含的离散时间步。', 'FollowPath'),
+    _p(CONTROLLER_SERVER, 'FollowPath.time_steps', '预测步数', 'MPPI 预算', 28, 10, 60, 1, '预测轨迹包含的离散时间步。', 'FollowPath'),
     _p(CONTROLLER_SERVER, 'FollowPath.model_dt', '预测步长', 'MPPI 预算', 0.10, 0.03, 0.20, 0.01, '每个预测步对应的秒数。', 'FollowPath'),
     _p(CONTROLLER_SERVER, 'FollowPath.batch_size', '采样批量', 'MPPI 预算', 600, 100, 5000, 100, '每次迭代采样的候选轨迹数量。', 'FollowPath'),
     _p(CONTROLLER_SERVER, 'FollowPath.iteration_count', '迭代次数', 'MPPI 预算', 2, 1, 5, 1, '每个控制周期的优化迭代次数。', 'FollowPath'),
@@ -101,15 +102,15 @@ MPPI_PARAMETERS: Tuple[ParameterSpec, ...] = (
     _p(CONTROLLER_SERVER, 'FollowPath.vx_min', '最大倒车速度', '运动约束', -0.15, -1.00, 0.0, 0.05, '最小线速度，负值允许倒车。', 'FollowPath'),
     _p(CONTROLLER_SERVER, 'FollowPath.wz_max', '最大角速度', '运动约束', 0.80, 0.10, 3.00, 0.10, '最大偏航角速度，单位 rad/s。', 'FollowPath'),
     _p(CONTROLLER_SERVER, 'FollowPath.vx_std', '线速度采样方差', 'MPPI 采样', 0.18, 0.02, 1.00, 0.02, '线速度噪声的标准差。', 'FollowPath'),
-    _p(CONTROLLER_SERVER, 'FollowPath.wz_std', '角速度采样方差', 'MPPI 采样', 0.40, 0.05, 2.00, 0.05, '角速度噪声的标准差。', 'FollowPath'),
+    _p(CONTROLLER_SERVER, 'FollowPath.wz_std', '角速度采样方差', 'MPPI 采样', 0.50, 0.05, 2.00, 0.05, '角速度噪声的标准差。', 'FollowPath'),
     _p(CONTROLLER_SERVER, 'FollowPath.ObstaclesCritic.repulsion_weight', '障碍排斥权重', '障碍代价', 1.5, 0.1, 10.0, 0.1, '远离障碍和膨胀区的软代价。', 'FollowPath'),
     _p(CONTROLLER_SERVER, 'FollowPath.ObstaclesCritic.critical_weight', '临界障碍权重', '障碍代价', 20.0, 1.0, 100.0, 1.0, '接近碰撞时的高代价。', 'FollowPath'),
     _p(CONTROLLER_SERVER, 'FollowPath.ObstaclesCritic.collision_margin_distance', '额外碰撞余量', '障碍代价', 0.10, 0.0, 0.50, 0.01, '机器人 footprint 外额外保留的距离，单位 m。', 'FollowPath'),
-    _p(CONTROLLER_SERVER, 'FollowPath.PathFollowCritic.cost_weight', '路径跟随权重', '路径代价', 5.0, 0.0, 30.0, 0.5, '沿全局路径向前推进的权重。', 'FollowPath'),
-    _p(CONTROLLER_SERVER, 'FollowPath.PathAlignCritic.cost_weight', '路径对齐权重', '路径代价', 8.0, 0.0, 30.0, 0.5, '局部轨迹与全局路径方向对齐的权重。', 'FollowPath'),
+    _p(CONTROLLER_SERVER, 'FollowPath.PathFollowCritic.cost_weight', '路径跟随权重', '路径代价', 7.0, 0.0, 30.0, 0.5, '沿全局路径向前推进的权重。', 'FollowPath'),
+    _p(CONTROLLER_SERVER, 'FollowPath.PathAlignCritic.cost_weight', '路径对齐权重', '路径代价', 6.0, 0.0, 30.0, 0.5, '局部轨迹与全局路径方向对齐的权重。', 'FollowPath'),
     _p(CONTROLLER_SERVER, 'FollowPath.GoalCritic.cost_weight', '终点位置权重', '终点代价', 5.0, 0.0, 30.0, 0.5, '接近终点时收敛到目标位置的权重。', 'FollowPath'),
     _p(CONTROLLER_SERVER, 'FollowPath.GoalAngleCritic.cost_weight', '终点朝向权重', '终点代价', 3.0, 0.0, 30.0, 0.5, '接近终点时满足目标朝向的权重。', 'FollowPath'),
-    _p(CONTROLLER_SERVER, 'FollowPath.PreferForwardCritic.cost_weight', '前进偏好权重', '运动偏好', 1.0, 0.0, 20.0, 0.5, '惩罚倒车；过大会降低狭窄区域脱困能力。', 'FollowPath'),
+    _p(CONTROLLER_SERVER, 'FollowPath.PreferForwardCritic.cost_weight', '前进偏好权重', '运动偏好', 0.5, 0.0, 20.0, 0.5, '惩罚倒车；过大会降低狭窄区域脱困能力。', 'FollowPath'),
 )
 
 RPP_PARAMETERS: Tuple[ParameterSpec, ...] = (

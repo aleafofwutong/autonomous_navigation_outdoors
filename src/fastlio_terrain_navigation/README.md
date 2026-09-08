@@ -153,7 +153,11 @@ upstream Nav2 consistent-replanning tree. It checks at 2 Hz, but computes a new
 global path only when the goal changes, the current path becomes invalid, or
 the path reaches its 10 second refresh interval. This avoids resetting MPPI
 with an equivalent path every second while still reacting quickly when the
-terrain costmap blocks the route. A new goal interrupts the current action.
+terrain costmap blocks the route. Turning in place counts as progress, and the
+MPPI horizon covers three seconds so a descent followed by a corner is sampled
+as one maneuver. If the selected controller still fails, DWB gets one chance
+to continue the same remaining path before costmap recovery begins. A new goal
+interrupts the current action.
 
 RoamerX's `1.5 m/s` speed limit, narrow footprint, and 2D laser-only costmap
 are intentionally not copied: this package keeps the measured-terrain layers,

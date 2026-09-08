@@ -33,8 +33,9 @@ def test_parameter_reference_ranges_include_typical_values():
 
 def test_typical_mppi_budget_matches_bounded_configuration():
     typical = {spec.name: spec.typical for spec in PARAMETERS}
-    assert sample_budget(typical) == 26400
-    assert typical['FollowPath.time_steps'] * typical['FollowPath.model_dt'] == 2.2
+    assert sample_budget(typical) == 33600
+    horizon = typical['FollowPath.time_steps'] * typical['FollowPath.model_dt']
+    assert abs(horizon - 2.8) < 1.0e-9
 
 
 def test_active_controller_restart_rebuilds_plugin_and_restores_active_state():

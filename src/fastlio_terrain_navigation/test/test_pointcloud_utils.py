@@ -1,4 +1,5 @@
 import numpy as np
+from sensor_msgs.msg import PointField
 from std_msgs.msg import Header
 
 from fastlio_terrain_navigation.pointcloud_utils import (
@@ -32,5 +33,22 @@ def test_cloud_to_xyz_skips_non_finite_points():
     message = make_xyzi_cloud(Header(frame_id='map'), source)
 
     result = cloud_to_xyz(message)
+
+    np.testing.assert_allclose(result, [[1.0, 2.0, 3.0]])
+
+
+def test_cloud_to_xyz_accepts_mixed_field_datatypes():
+    source = make_xyzi_cloud(
+        Header(frame_id='rslidar_head'),
+        np.array([[1.0, 2.0, 3.0]], dtype=np.float32),
+    )
+    source.fields.append(PointField(
+        name='ring', offset=16, datatype=PointField.UINT16, count=1
+    ))
+    source.point_step = 18
+    source.row_step = 18
+    source.data = bytes(source.data[:16]) + np.uint16(7).tobytes()
+
+    result = cloud_to_xyz(source)
 
     np.testing.assert_allclose(result, [[1.0, 2.0, 3.0]])

@@ -30,8 +30,9 @@ def test_nav_to_pose_keeps_valid_path_between_periodic_replans():
     assert planners[0].attrib['planner_id'] == '{selected_planner}'
 
     followers = root.findall('.//FollowPath')
-    assert len(followers) == 1
+    assert len(followers) == 2
     assert followers[0].attrib['controller_id'] == '{selected_controller}'
+    assert followers[1].attrib['controller_id'] == 'DWB'
 
 
 def test_nav_to_pose_condition_plugins_are_loaded():
@@ -43,3 +44,32 @@ def test_nav_to_pose_condition_plugins_are_loaded():
     assert 'nav2_globally_updated_goal_condition_bt_node' in plugin_names
     assert 'nav2_is_path_valid_condition_bt_node' in plugin_names
     assert 'nav2_path_expiring_timer_condition' in plugin_names
+
+
+def test_turning_counts_as_navigation_progress():
+    parameters = yaml.safe_load(NAV2_PARAMS.read_text(encoding='utf-8'))
+    controller = parameters['controller_server']['ros__parameters']
+    checker = controller['progress_checker']
+
+    assert checker['plugin'] == 'nav2_controller::PoseProgressChecker'
+    assert 0.0 < checker['required_movement_angle'] <= 0.20
+    assert 8.0 <= checker['movement_time_allowance'] <= 12.0
+
+
+def test_mppi_has_turn_horizon_and_dwb_fallback():
+    parameters = yaml.safe_load(NAV2_PARAMS.read_text(encoding='utf-8'))
+    controller = parameters['controller_server']['ros__parameters']
+    mppi = controller['FollowPath']
+
+    assert mppi['time_steps'] * mppi['model_dt'] >= 3.0
+    assert mppi['wz_std'] >= 0.5
+    assert mppi['PathFollowCritic']['cost_weight'] > mppi['PathAlignCritic']['cost_weight']
+    assert 'DWB' in controller['controller_plugins']
+
+
+def test_local_costmap_does_not_retain_duplicate_terrain_obstacles():
+    parameters = yaml.safe_load(NAV2_PARAMS.read_text(encoding='utf-8'))
+    local_costmap = parameters['local_costmap']['local_costmap']['ros__parameters']
+
+    assert local_costmap['plugins'] == ['terrain_layer', 'inflation_layer']
+    assert 'obstacle_layer' not in local_costmap

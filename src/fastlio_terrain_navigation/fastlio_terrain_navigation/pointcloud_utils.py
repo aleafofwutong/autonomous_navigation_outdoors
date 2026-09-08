@@ -9,11 +9,13 @@ def cloud_to_xyz(message: PointCloud2) -> np.ndarray:
     """Read x/y/z by field name, including organized FAST-LIO clouds."""
     if not message.data:
         return np.empty((0, 3), dtype=np.float32)
-    points = point_cloud2.read_points_numpy(
+    fields = ('x', 'y', 'z')
+    structured = point_cloud2.read_points(
         message,
-        field_names=('x', 'y', 'z'),
+        field_names=fields,
         skip_nans=True,
     )
+    points = np.column_stack([structured[field] for field in fields])
     return np.ascontiguousarray(points.reshape(-1, 3), dtype=np.float32)
 
 

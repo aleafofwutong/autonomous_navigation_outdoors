@@ -1,6 +1,6 @@
 <!--
-  Replan at 1 Hz, collision-check the smoothed global path, then send the
-  accepted result directly to the controller.
+  Check path validity at 2 Hz, refresh a still-valid path every five seconds,
+  and collision-check each newly smoothed path before control starts.
 -->
 <root main_tree_to_execute="MainTree">
   <BehaviorTree ID="MainTree">
@@ -12,22 +12,36 @@
         <ControllerSelector selected_controller="{selected_controller}"
                             default_controller="FollowPath"
                             topic_name="/controller_selector"/>
-        <RateController hz="1.0">
+        <RateController hz="2.0">
           <RecoveryNode number_of_retries="1" name="ComputeAndSmoothPathToPose">
-            <Sequence name="PlanAndSmoothPath">
-              <ComputePathToPose goal="{goal}" path="{raw_path}" planner_id="{selected_planner}"/>
-              <SmoothPath unsmoothed_path="{raw_path}"
-                          smoothed_path="{path}"
-                          smoother_id="simple_smoother"
-                          max_smoothing_duration="0.15"
-                          check_for_collisions="true"/>
-            </Sequence>
+            <Fallback name="ReplanWhenRequired">
+              <ReactiveSequence name="KeepUsablePath">
+                <Inverter>
+                  <PathExpiringTimer seconds="5.0" path="{path}"/>
+                </Inverter>
+                <Inverter>
+                  <GlobalUpdatedGoal/>
+                </Inverter>
+                <IsPathValid path="{path}"/>
+              </ReactiveSequence>
+              <Sequence name="PlanAndSmoothPath">
+                <ComputePathToPose goal="{goal}" path="{raw_path}" planner_id="{selected_planner}"/>
+                <SmoothPath unsmoothed_path="{raw_path}"
+                            smoothed_path="{path}"
+                            smoother_id="simple_smoother"
+                            max_smoothing_duration="0.15"
+                            check_for_collisions="true"/>
+              </Sequence>
+            </Fallback>
             <ClearEntireCostmap name="ClearGlobalCostmap-Context"
                                 service_name="global_costmap/clear_entirely_global_costmap"/>
           </RecoveryNode>
         </RateController>
         <RecoveryNode number_of_retries="1" name="FollowPath">
-          <FollowPath path="{path}" controller_id="{selected_controller}"/>
+          <Fallback name="FallbackToDwbOnControllerFailure">
+            <FollowPath path="{path}" controller_id="{selected_controller}"/>
+            <FollowPath path="{path}" controller_id="DWB"/>
+          </Fallback>
           <ClearEntireCostmap name="ClearLocalCostmap-Context"
                               service_name="local_costmap/clear_entirely_local_costmap"/>
         </RecoveryNode>

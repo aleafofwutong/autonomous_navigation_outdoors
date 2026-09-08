@@ -22,7 +22,10 @@
           </RecoveryNode>
         </RateController>
         <RecoveryNode number_of_retries="1" name="FollowTerrainPath">
-          <FollowPath path="{path}" controller_id="{selected_controller}"/>
+          <Fallback name="FallbackToDwbOnControllerFailure">
+            <FollowPath path="{path}" controller_id="{selected_controller}"/>
+            <FollowPath path="{path}" controller_id="DWB"/>
+          </Fallback>
           <ClearEntireCostmap
             name="ClearLocalCostmap"
             service_name="local_costmap/clear_entirely_local_costmap"/>
