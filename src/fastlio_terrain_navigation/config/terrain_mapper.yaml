@@ -14,6 +14,9 @@ terrain_mapper:
     min_relative_z: -2.0
     max_relative_z: 2.5
     self_filter_radius: 0.45
+    sensor_offset_x: 0.0
+    sensor_offset_y: 0.0
+    sensor_offset_z: 0.826
     max_slope_deg: 35.0
     max_step_height: 0.35
     max_roughness: 0.08

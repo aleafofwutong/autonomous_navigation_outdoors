@@ -46,6 +46,32 @@ def voxel_downsample(points: np.ndarray, leaf_size: float) -> np.ndarray:
     return result
 
 
+def quaternion_rotation_matrix(quaternion: np.ndarray) -> np.ndarray:
+    """Return the body-to-map rotation for an ``[x, y, z, w]`` quaternion."""
+    quaternion = np.asarray(quaternion, dtype=np.float64).reshape(4)
+    norm = float(np.linalg.norm(quaternion))
+    if not math.isfinite(norm) or norm <= np.finfo(np.float64).eps:
+        raise ValueError('quaternion must be finite and non-zero')
+    x, y, z, w = quaternion / norm
+    return np.array([
+        [
+            1.0 - 2.0 * (y * y + z * z),
+            2.0 * (x * y - z * w),
+            2.0 * (x * z + y * w),
+        ],
+        [
+            2.0 * (x * y + z * w),
+            1.0 - 2.0 * (x * x + z * z),
+            2.0 * (y * z - x * w),
+        ],
+        [
+            2.0 * (x * z - y * w),
+            2.0 * (y * z + x * w),
+            1.0 - 2.0 * (x * x + y * y),
+        ],
+    ], dtype=np.float32)
+
+
 def geometry_filter(
     points: np.ndarray,
     sensor_position: np.ndarray,
@@ -54,21 +80,45 @@ def geometry_filter(
     min_relative_z: float,
     max_relative_z: float,
     self_filter_radius: float,
+    self_filter_position: np.ndarray = None,
+    body_to_map_rotation: np.ndarray = None,
 ) -> np.ndarray:
-    """Remove non-finite, out-of-range, height, and robot-body returns."""
+    """Remove non-finite, out-of-range, height, and robot-body returns.
+
+    Range and relative-height limits are measured from the lidar origin. The
+    body exclusion is measured around the robot origin in body coordinates so
+    it remains attached to a robot with non-zero roll or pitch.
+    """
     points = np.asarray(points, dtype=np.float32)
     if points.size == 0:
         return np.empty((0, 3), dtype=np.float32)
     sensor_position = np.asarray(sensor_position, dtype=np.float32).reshape(3)
-    delta = points[:, :3] - sensor_position
-    planar_squared = delta[:, 0] ** 2 + delta[:, 1] ** 2
-    distance_squared = planar_squared + delta[:, 2] ** 2
+    sensor_delta = points[:, :3] - sensor_position
+    distance_squared = np.einsum(
+        'ij,ij->i', sensor_delta, sensor_delta
+    )
+    if self_filter_position is None:
+        self_filter_position = sensor_position
+    else:
+        self_filter_position = np.asarray(
+            self_filter_position, dtype=np.float32
+        ).reshape(3)
+    if body_to_map_rotation is None:
+        body_to_map_rotation = np.eye(3, dtype=np.float32)
+    else:
+        body_to_map_rotation = np.asarray(
+            body_to_map_rotation, dtype=np.float32
+        ).reshape(3, 3)
+    body_delta = (
+        points[:, :3] - self_filter_position
+    ) @ body_to_map_rotation
+    body_planar_squared = body_delta[:, 0] ** 2 + body_delta[:, 1] ** 2
     mask = np.isfinite(points[:, :3]).all(axis=1)
     mask &= distance_squared >= min_range ** 2
     mask &= distance_squared <= max_range ** 2
-    mask &= delta[:, 2] >= min_relative_z
-    mask &= delta[:, 2] <= max_relative_z
-    mask &= planar_squared >= self_filter_radius ** 2
+    mask &= sensor_delta[:, 2] >= min_relative_z
+    mask &= sensor_delta[:, 2] <= max_relative_z
+    mask &= body_planar_squared >= self_filter_radius ** 2
     return np.ascontiguousarray(points[mask, :3])
 
 

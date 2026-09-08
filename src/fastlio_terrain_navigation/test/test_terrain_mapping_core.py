@@ -7,6 +7,7 @@ from fastlio_terrain_navigation.terrain_mapping_core import (
     LETHAL_COST,
     TerrainLimits,
     geometry_filter,
+    quaternion_rotation_matrix,
     voxel_downsample,
 )
 
@@ -187,3 +188,50 @@ def test_geometry_filter_removes_body_and_range_returns():
     )
 
     np.testing.assert_allclose(result, [[1.0, 0.0, 0.0]])
+
+
+def test_geometry_filter_removes_tilted_robot_returns():
+    pitch = math.radians(-18.0)
+    quaternion = np.array([
+        0.0,
+        math.sin(pitch / 2.0),
+        0.0,
+        math.cos(pitch / 2.0),
+    ])
+    rotation = quaternion_rotation_matrix(quaternion)
+    robot_position = np.array([3.6, 1.0, 0.52], dtype=np.float32)
+    sensor_position = robot_position + rotation @ np.array(
+        [0.0, 0.0, 0.826], dtype=np.float32
+    )
+    body_return = robot_position + rotation @ np.array(
+        [0.40, 0.0, 0.45], dtype=np.float32
+    )
+    terrain_return = robot_position + rotation @ np.array(
+        [0.75, 0.0, -0.25], dtype=np.float32
+    )
+
+    result = geometry_filter(
+        np.vstack((body_return, terrain_return)),
+        sensor_position=sensor_position,
+        min_range=0.2,
+        max_range=8.0,
+        min_relative_z=-2.0,
+        max_relative_z=2.0,
+        self_filter_radius=0.45,
+        self_filter_position=robot_position,
+        body_to_map_rotation=rotation,
+    )
+
+    np.testing.assert_allclose(result, [terrain_return], atol=1e-6)
+
+
+def test_quaternion_rotation_matrix_normalizes_input():
+    quarter_turn = quaternion_rotation_matrix(
+        np.array([0.0, 0.0, math.sqrt(2.0), math.sqrt(2.0)])
+    )
+
+    np.testing.assert_allclose(
+        quarter_turn @ np.array([1.0, 0.0, 0.0]),
+        [0.0, 1.0, 0.0],
+        atol=1e-6,
+    )

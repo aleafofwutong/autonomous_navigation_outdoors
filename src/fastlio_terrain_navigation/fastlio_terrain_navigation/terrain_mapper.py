@@ -25,6 +25,7 @@ from .terrain_mapping_core import (
     LETHAL_COST,
     TerrainLimits,
     geometry_filter,
+    quaternion_rotation_matrix,
     voxel_downsample,
 )
 
@@ -46,6 +47,9 @@ class TerrainMapper(Node):
         self.declare_parameter('min_relative_z', -2.0)
         self.declare_parameter('max_relative_z', 2.5)
         self.declare_parameter('self_filter_radius', 0.45)
+        self.declare_parameter('sensor_offset_x', 0.0)
+        self.declare_parameter('sensor_offset_y', 0.0)
+        self.declare_parameter('sensor_offset_z', 0.826)
         self.declare_parameter('max_slope_deg', 35.0)
         self.declare_parameter('max_step_height', 0.35)
         self.declare_parameter('max_roughness', 0.08)
@@ -66,7 +70,9 @@ class TerrainMapper(Node):
             origin_y=self.get_parameter('origin_y').value,
             limits=self.limits,
         )
-        self.sensor_position = np.zeros(3, dtype=np.float32)
+        self.robot_position = np.zeros(3, dtype=np.float32)
+        self.body_to_map_rotation = np.eye(3, dtype=np.float32)
+        self.sensor_position = self._sensor_offset()
         self.cloud_count = 0
         map_qos = QoSProfile(
             depth=1,
@@ -187,9 +193,33 @@ class TerrainMapper(Node):
         self.get_logger().info('Applied terrain limit parameters')
         return SetParametersResult(successful=True)
 
+    def _sensor_offset(self):
+        return np.array([
+            float(self.get_parameter('sensor_offset_x').value),
+            float(self.get_parameter('sensor_offset_y').value),
+            float(self.get_parameter('sensor_offset_z').value),
+        ], dtype=np.float32)
+
     def _odometry_callback(self, message):
         position = message.pose.pose.position
-        self.sensor_position[:] = position.x, position.y, position.z
+        orientation = message.pose.pose.orientation
+        self.robot_position[:] = position.x, position.y, position.z
+        try:
+            self.body_to_map_rotation = quaternion_rotation_matrix(np.array([
+                orientation.x,
+                orientation.y,
+                orientation.z,
+                orientation.w,
+            ]))
+        except ValueError as error:
+            self.get_logger().warning(
+                'Ignoring odometry with invalid orientation: %s' % error
+            )
+            return
+        self.sensor_position = (
+            self.robot_position
+            + self.body_to_map_rotation @ self._sensor_offset()
+        )
 
     def _cloud_callback(self, message):
         points = cloud_to_xyz(message)
@@ -204,6 +234,8 @@ class TerrainMapper(Node):
             float(self.get_parameter('min_relative_z').value),
             float(self.get_parameter('max_relative_z').value),
             float(self.get_parameter('self_filter_radius').value),
+            self_filter_position=self.robot_position,
+            body_to_map_rotation=self.body_to_map_rotation,
         )
         self.filtered_pub.publish(make_xyzi_cloud(header, filtered))
         sampled = voxel_downsample(
@@ -216,8 +248,8 @@ class TerrainMapper(Node):
         # The body/self-filter region is intentionally unobserved. Fill only
         # the currently occupied footprint so it cannot become a false cliff.
         self.grid.fill_robot_footprint(
-            float(self.sensor_position[0]),
-            float(self.sensor_position[1]),
+            float(self.robot_position[0]),
+            float(self.robot_position[1]),
             float(self.get_parameter('self_filter_radius').value)
             + self.grid.resolution / math.sqrt(2.0),
         )

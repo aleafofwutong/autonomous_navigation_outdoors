@@ -83,6 +83,11 @@ roll and pitch in `/terrain/odometry_3d`, `/odom`, and TF. Nav2 consumes the
 planar velocity subset (`linear.x`, `angular.z`); gait and attitude control stay
 below this package.
 
+Set `terrain_mapper.sensor_offset_{x,y,z}` to the lidar origin relative to the
+odometry root, expressed in the robot body frame. The X30 simulation default is
+`[0.0, 0.0, 0.826]` m. Correct offsets keep tilted body and leg returns out of
+the persistent overhang layer while range limits remain centered on the lidar.
+
 ## RViz outputs
 
 The supplied RViz layout contains switchable displays for:
