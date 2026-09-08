@@ -56,7 +56,7 @@ controller_server:
       plugin: nav2_controller::SimpleGoalChecker
       stateful: true
       xy_goal_tolerance: 0.25
-      yaw_goal_tolerance: 0.30
+      yaw_goal_tolerance: 0.15
     FollowPath:
       plugin: nav2_mppi_controller::MPPIController
       time_steps: 60
@@ -243,7 +243,7 @@ planner_server:
       max_on_approach_iterations: 1000
       max_planning_time: 2.0
       cost_travel_multiplier: 2.5
-      use_final_approach_orientation: true
+      use_final_approach_orientation: false
       smoother:
         max_iterations: 500
         w_smooth: 0.30
@@ -255,10 +255,11 @@ planner_server:
       tolerance: 0.30
       use_astar: true
       allow_unknown: false
-      use_final_approach_orientation: true
+      use_final_approach_orientation: false
     ThetaStar:
       plugin: nav2_theta_star_planner/ThetaStarPlanner
       allow_unknown: false
+      use_final_approach_orientation: false
       how_many_corners: 8
       w_euc_cost: 1.0
       w_traversal_cost: 2.5

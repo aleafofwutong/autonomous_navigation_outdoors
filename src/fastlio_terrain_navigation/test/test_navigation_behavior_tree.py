@@ -50,10 +50,20 @@ def test_turning_counts_as_navigation_progress():
     parameters = yaml.safe_load(NAV2_PARAMS.read_text(encoding='utf-8'))
     controller = parameters['controller_server']['ros__parameters']
     checker = controller['progress_checker']
+    goal_checker = controller['goal_checker']
 
     assert checker['plugin'] == 'nav2_controller::PoseProgressChecker'
     assert 0.0 < checker['required_movement_angle'] <= 0.20
     assert 8.0 <= checker['movement_time_allowance'] <= 12.0
+    assert goal_checker['yaw_goal_tolerance'] <= 0.20
+
+
+def test_global_planners_preserve_requested_goal_orientation():
+    parameters = yaml.safe_load(NAV2_PARAMS.read_text(encoding='utf-8'))
+    planner = parameters['planner_server']['ros__parameters']
+
+    for plugin_name in ('Smac2D', 'NavFn', 'ThetaStar'):
+        assert planner[plugin_name]['use_final_approach_orientation'] is False
 
 
 def test_mppi_has_turn_horizon_and_dwb_fallback():
