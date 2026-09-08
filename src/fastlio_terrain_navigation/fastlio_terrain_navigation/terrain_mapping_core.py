@@ -1,11 +1,11 @@
 """Vectorized 2.5D elevation mapping and geometric traversability analysis."""
 
 from dataclasses import dataclass
-from collections import deque
 import math
 from typing import Dict
 
 import numpy as np
+from scipy import ndimage
 
 
 UNKNOWN_COST = -1
@@ -147,6 +147,7 @@ class ElevationGrid:
         self.minimum = np.full(shape, np.inf, dtype=np.float32)
         self.maximum = np.full(shape, -np.inf, dtype=np.float32)
         self.point_count = np.zeros(shape, dtype=np.uint32)
+        self.inferred = np.zeros(shape, dtype=bool)
         self.slope = np.full(shape, np.nan, dtype=np.float32)
         self.roughness = np.full(shape, np.nan, dtype=np.float32)
         self.step = np.full(shape, np.nan, dtype=np.float32)
@@ -183,7 +184,7 @@ class ElevationGrid:
         y = self.origin_y + (rows + 0.5) * self.resolution
         return x.astype(np.float32), y.astype(np.float32)
 
-    def update(self, points: np.ndarray):
+    def update(self, points: np.ndarray, recompute: bool = True):
         """Fuse a registered point cloud and recompute all derived layers."""
         points = np.asarray(points, dtype=np.float32)
         if points.size == 0:
@@ -216,31 +217,70 @@ class ElevationGrid:
         first_observation = touched & (count == 0)
         repeated = touched & (count > 0)
         elevation[first_observation] = scan_min[first_observation]
-        # The lower envelope is robust to walls and overhead returns sharing a cell.
-        elevation[repeated] = np.minimum(elevation[repeated], scan_min[repeated])
+        # Preserve a lower surface under walls and overhangs without making a
+        # single low range outlier permanent. Nearby repeated measurements may
+        # recover upward immediately; downward changes are bounded unless the
+        # separation is large enough to identify a distinct lower surface.
+        previous = elevation[repeated]
+        observed = scan_min[repeated]
+        difference = observed - previous
+        max_downward_update = max(
+            np.finfo(np.float32).eps,
+            min(
+                self.limits.max_roughness * 0.5,
+                self.limits.gradient_discontinuity,
+            ),
+        )
+        updated = np.maximum(observed, previous - max_downward_update)
+        distinct_lower_surface = (
+            difference <= -self.limits.overhang_min_span
+        )
+        updated[distinct_lower_surface] = observed[distinct_lower_surface]
+        nearby_higher_surface = (
+            (difference > 0.0)
+            & (difference <= self.limits.gradient_discontinuity)
+        )
+        updated[nearby_higher_surface] = observed[nearby_higher_surface]
+        updated[difference > self.limits.gradient_discontinuity] = previous[
+            difference > self.limits.gradient_discontinuity
+        ]
+        elevation[repeated] = updated
         minimum[touched] = np.minimum(minimum[touched], scan_min[touched])
         maximum[touched] = np.maximum(maximum[touched], scan_max[touched])
         count[touched] = np.minimum(
             np.iinfo(np.uint32).max,
             count[touched].astype(np.uint64) + scan_count[touched].astype(np.uint64),
         ).astype(np.uint32)
-        self.recompute_layers()
+        self.inferred.ravel()[touched] = False
+        if recompute:
+            self.recompute_layers()
         return int(np.count_nonzero(touched))
 
-    def fill_robot_footprint(self, x: float, y: float, radius: float):
-        """Fill the intentional self-filter hole under the robot footprint.
+    def fill_robot_footprint(
+        self,
+        x: float,
+        y: float,
+        radius: float,
+        sample_radius: float = None,
+        recompute: bool = True,
+    ):
+        """Repair the intentional self-filter hole under the robot footprint.
 
         FAST-LIO clouds commonly contain no returns beneath the body. Treating
         this hole as an enclosed negative obstacle makes the robot's own start
-        cell lethal. The ground height is interpolated from a narrow annulus
-        around the footprint, preserving the measured 2.5D surface.
+        cell lethal. The ground height is interpolated from a narrow annulus.
+        Existing measured vertical spans are never cleared here: the robot may
+        be underneath a real overhang, which must remain lethal.
         """
         if radius <= 0.0:
             return 0
+        if sample_radius is None:
+            sample_radius = radius + 2.5 * self.resolution
+        sample_radius = max(float(sample_radius), radius + self.resolution)
         row_center, column_center = self.world_to_cell(x, y)
         row_center = int(np.asarray(row_center))
         column_center = int(np.asarray(column_center))
-        extent = int(math.ceil(radius / self.resolution)) + 2
+        extent = int(math.ceil(sample_radius / self.resolution)) + 1
         row_start = max(0, row_center - extent)
         row_end = min(self.height, row_center + extent + 1)
         column_start = max(0, column_center - extent)
@@ -254,7 +294,7 @@ class ElevationGrid:
         inner = distance <= radius
         annulus = (
             (distance > radius)
-            & (distance <= radius + 2.5 * self.resolution)
+            & (distance <= sample_radius)
             & self.known[row_start:row_end, column_start:column_end]
         )
         samples = self.elevation[row_start:row_end, column_start:column_end][annulus]
@@ -264,14 +304,97 @@ class ElevationGrid:
         target_count = self.point_count[row_start:row_end, column_start:column_end]
         target_min = self.minimum[row_start:row_end, column_start:column_end]
         target_max = self.maximum[row_start:row_end, column_start:column_end]
+        target_inferred = self.inferred[
+            row_start:row_end, column_start:column_end
+        ]
         fill = inner & (target_count == 0)
         height = float(np.median(samples))
         target[fill] = height
         target_count[fill] = 1
         target_min[fill] = height
         target_max[fill] = height
+        target_inferred[fill] = True
         changed = int(np.count_nonzero(fill))
-        if changed:
+        if changed and recompute:
+            self.recompute_layers()
+        return changed
+
+    def interpolate_small_gaps(
+        self,
+        radius: float,
+        recompute: bool = True,
+    ):
+        """Interpolate enclosed sampling gaps without expanding map coverage.
+
+        Multi-line lidars observe flat ground as concentric scan bands. At a
+        fine grid resolution, the unmeasured bands can disconnect otherwise
+        continuous terrain. Binary closing identifies only gaps surrounded by
+        observations; a local height-span check prevents interpolation across
+        steps or cliffs.
+        """
+        if radius <= 0.0:
+            return 0
+        radius_cells = max(1, int(math.ceil(radius / self.resolution)))
+        offsets = np.arange(-radius_cells, radius_cells + 1)
+        dy, dx = np.meshgrid(offsets, offsets, indexing='ij')
+        footprint = dx ** 2 + dy ** 2 <= radius_cells ** 2
+        known = self.known & np.isfinite(self.elevation)
+        observed = known & ~self.inferred
+        closed = ndimage.binary_closing(observed, structure=footprint)
+        candidates = closed & ~known
+        if not np.any(candidates):
+            return 0
+
+        maximum = ndimage.maximum_filter(
+            np.where(observed, self.elevation, -np.inf),
+            footprint=footprint,
+            mode='constant',
+            cval=-np.inf,
+        )
+        minimum = -ndimage.maximum_filter(
+            np.where(observed, -self.elevation, -np.inf),
+            footprint=footprint,
+            mode='constant',
+            cval=-np.inf,
+        )
+        safe_span = (
+            np.isfinite(maximum)
+            & np.isfinite(minimum)
+            & ((maximum - minimum) <= self.limits.max_step_height)
+        )
+        fill = candidates & safe_span
+        if not np.any(fill):
+            return 0
+
+        sigma = max(1.0, radius_cells / 2.0)
+        weights = ndimage.gaussian_filter(
+            observed.astype(np.float32),
+            sigma=sigma,
+            mode='constant',
+            cval=0.0,
+            truncate=2.0,
+        )
+        weighted_height = ndimage.gaussian_filter(
+            np.where(observed, self.elevation, 0.0),
+            sigma=sigma,
+            mode='constant',
+            cval=0.0,
+            truncate=2.0,
+        )
+        estimate = np.divide(
+            weighted_height,
+            weights,
+            out=np.zeros_like(weighted_height),
+            where=weights > np.finfo(np.float32).eps,
+        )
+        fill &= weights > np.finfo(np.float32).eps
+        self.elevation[fill] = estimate[fill]
+        self.minimum[fill] = estimate[fill]
+        self.maximum[fill] = estimate[fill]
+        self.point_count[fill] = 1
+        self.inferred[fill] = True
+        changed = int(np.count_nonzero(fill))
+        if changed and recompute:
             self.recompute_layers()
         return changed
 
@@ -279,7 +402,6 @@ class ElevationGrid:
         known = self.known & np.isfinite(self.elevation)
         elevation = self.elevation
         shape = elevation.shape
-        grid_height, grid_width = shape
         gradient_x_sum = np.zeros(shape, dtype=np.float32)
         gradient_y_sum = np.zeros(shape, dtype=np.float32)
         gradient_x_count = np.zeros(shape, dtype=np.uint8)
@@ -361,24 +483,11 @@ class ElevationGrid:
         boundary_unknown[-1, :] |= unknown[-1, :]
         boundary_unknown[:, 0] |= unknown[:, 0]
         boundary_unknown[:, -1] |= unknown[:, -1]
-        boundary_queue = deque(zip(*np.nonzero(boundary_unknown)))
-        boundary_reachable = np.zeros(shape, dtype=bool)
-        boundary_reachable[boundary_unknown] = True
-        while boundary_queue:
-            row, column = boundary_queue.popleft()
-            for next_dy, next_dx in directions:
-                next_row = row + next_dy
-                next_column = column + next_dx
-                if not (
-                    0 <= next_row < grid_height
-                    and 0 <= next_column < grid_width
-                ):
-                    continue
-                if unknown[next_row, next_column] and not boundary_reachable[
-                    next_row, next_column
-                ]:
-                    boundary_reachable[next_row, next_column] = True
-                    boundary_queue.append((next_row, next_column))
+        boundary_reachable = ndimage.binary_propagation(
+            boundary_unknown,
+            structure=np.ones((3, 3), dtype=bool),
+            mask=unknown,
+        )
         known_neighbor_count = np.zeros(shape, dtype=np.uint8)
         for dy, dx in directions:
             _height, shifted_known = self._shift(elevation, known, dy, dx)

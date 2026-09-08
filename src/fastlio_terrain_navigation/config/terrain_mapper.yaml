@@ -13,16 +13,30 @@ terrain_mapper:
     max_range: 12.0
     min_relative_z: -2.0
     max_relative_z: 2.5
-    self_filter_radius: 0.45
+    # X30's furthest leg return is about 0.42 m from base_footprint. Pose and
+    # cloud callbacks are concurrent, so 0.48 m provides sufficient margin
+    # without leaving an unknown ring outside the footprint repair region.
+    self_filter_radius: 0.48
+    # Only the actual padded Nav2 footprint may be inferred as occupied ground.
+    footprint_fill_radius: 0.43
+    # A 0.826 m-high lidar with a -35 degree lower ray first sees flat ground
+    # about 1.18 m away. Sample that measured annulus, but fill only the radius
+    # above so unobserved space outside the physical footprint stays unknown.
+    footprint_fill_sample_radius: 1.50
+    # Close only small, enclosed gaps between 3D lidar scan bands. This does
+    # not dilate the observed boundary and rejects gaps spanning a >35 cm step.
+    terrain_interpolation_radius: 0.40
     sensor_offset_x: 0.0
     sensor_offset_y: 0.0
     sensor_offset_z: 0.826
+    pose_sync_tolerance_s: 0.20
     max_slope_deg: 35.0
     max_step_height: 0.35
     max_roughness: 0.08
     overhang_min_span: 0.45
     gradient_discontinuity: 0.15
     min_points_per_cell: 1
-    publish_every_n_clouds: 1
+    publish_every_n_clouds: 2
+    publish_grid_map_every_n_clouds: 8
     publish_grid_map: true
     grid_map_topic: /terrain_map/grid_map

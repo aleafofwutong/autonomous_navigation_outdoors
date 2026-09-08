@@ -1,13 +1,17 @@
 """Build persistent 2.5D terrain layers from a registered FAST-LIO cloud."""
 
+from collections import deque
 from dataclasses import replace
 import math
+from threading import Lock
 
 import numpy as np
 import rclpy
 from geometry_msgs.msg import Pose
 from nav_msgs.msg import OccupancyGrid, Odometry
 from rcl_interfaces.msg import SetParametersResult
+from rclpy.callback_groups import MutuallyExclusiveCallbackGroup
+from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import PointCloud2
@@ -30,6 +34,23 @@ from .terrain_mapping_core import (
 )
 
 
+def stamp_nanoseconds(stamp):
+    """Convert a ROS builtin time message to an integer timestamp."""
+    return int(stamp.sec) * 1_000_000_000 + int(stamp.nanosec)
+
+
+def pose_sample_for_stamp(history, stamp_ns, tolerance_ns):
+    """Return the nearest timestamped 6DoF pose within the allowed error."""
+    if not history:
+        return None
+    if stamp_ns <= 0:
+        return history[-1][1], history[-1][2]
+    sample = min(history, key=lambda item: abs(item[0] - stamp_ns))
+    if abs(sample[0] - stamp_ns) > tolerance_ns:
+        return None
+    return sample[1], sample[2]
+
+
 class TerrainMapper(Node):
     def __init__(self):
         super().__init__('terrain_mapper')
@@ -47,9 +68,13 @@ class TerrainMapper(Node):
         self.declare_parameter('min_relative_z', -2.0)
         self.declare_parameter('max_relative_z', 2.5)
         self.declare_parameter('self_filter_radius', 0.45)
+        self.declare_parameter('footprint_fill_radius', 0.43)
+        self.declare_parameter('footprint_fill_sample_radius', 1.50)
+        self.declare_parameter('terrain_interpolation_radius', 0.40)
         self.declare_parameter('sensor_offset_x', 0.0)
         self.declare_parameter('sensor_offset_y', 0.0)
         self.declare_parameter('sensor_offset_z', 0.826)
+        self.declare_parameter('pose_sync_tolerance_s', 0.20)
         self.declare_parameter('max_slope_deg', 35.0)
         self.declare_parameter('max_step_height', 0.35)
         self.declare_parameter('max_roughness', 0.08)
@@ -57,6 +82,7 @@ class TerrainMapper(Node):
         self.declare_parameter('gradient_discontinuity', 0.15)
         self.declare_parameter('min_points_per_cell', 1)
         self.declare_parameter('publish_every_n_clouds', 1)
+        self.declare_parameter('publish_grid_map_every_n_clouds', 1)
         self.declare_parameter('publish_grid_map', True)
         self.declare_parameter('grid_map_topic', '/terrain_map/grid_map')
 
@@ -73,24 +99,35 @@ class TerrainMapper(Node):
         self.robot_position = np.zeros(3, dtype=np.float32)
         self.body_to_map_rotation = np.eye(3, dtype=np.float32)
         self.sensor_position = self._sensor_offset()
+        self.pose_received = False
+        self.warned_waiting_for_odometry = False
+        self.last_pose_sync_warning_ns = -5_000_000_000
+        self.pose_history = deque(maxlen=250)
+        self.pose_lock = Lock()
         self.cloud_count = 0
+        self.cloud_callback_group = MutuallyExclusiveCallbackGroup()
+        self.pose_callback_group = MutuallyExclusiveCallbackGroup()
         map_qos = QoSProfile(
             depth=1,
             reliability=ReliabilityPolicy.RELIABLE,
             durability=DurabilityPolicy.TRANSIENT_LOCAL,
         )
-        cloud_qos = QoSProfile(depth=2)
+        cloud_subscription_qos = QoSProfile(
+            depth=1,
+            reliability=ReliabilityPolicy.BEST_EFFORT,
+        )
+        cloud_publish_qos = QoSProfile(depth=1)
         self.raw_pub = self.create_publisher(
-            PointCloud2, '/terrain_map/raw_cloud', cloud_qos
+            PointCloud2, '/terrain_map/raw_cloud', cloud_publish_qos
         )
         self.filtered_pub = self.create_publisher(
-            PointCloud2, '/terrain_map/filtered_cloud', cloud_qos
+            PointCloud2, '/terrain_map/filtered_cloud', cloud_publish_qos
         )
         self.downsampled_pub = self.create_publisher(
-            PointCloud2, '/terrain_map/downsampled_cloud', cloud_qos
+            PointCloud2, '/terrain_map/downsampled_cloud', cloud_publish_qos
         )
         self.obstacle_pub = self.create_publisher(
-            PointCloud2, '/terrain_map/obstacle_cloud', cloud_qos
+            PointCloud2, '/terrain_map/obstacle_cloud', cloud_publish_qos
         )
         self.layer_publishers = {
             name: self.create_publisher(
@@ -126,13 +163,15 @@ class TerrainMapper(Node):
             PointCloud2,
             self.get_parameter('input_cloud_topic').value,
             self._cloud_callback,
-            cloud_qos,
+            cloud_subscription_qos,
+            callback_group=self.cloud_callback_group,
         )
         self.create_subscription(
             Odometry,
             self.get_parameter('odometry_topic').value,
             self._odometry_callback,
-            10,
+            50,
+            callback_group=self.pose_callback_group,
         )
         self.add_on_set_parameters_callback(self._on_set_parameters)
         self.get_logger().info(
@@ -203,9 +242,8 @@ class TerrainMapper(Node):
     def _odometry_callback(self, message):
         position = message.pose.pose.position
         orientation = message.pose.pose.orientation
-        self.robot_position[:] = position.x, position.y, position.z
         try:
-            self.body_to_map_rotation = quaternion_rotation_matrix(np.array([
+            rotation = quaternion_rotation_matrix(np.array([
                 orientation.x,
                 orientation.y,
                 orientation.z,
@@ -216,26 +254,72 @@ class TerrainMapper(Node):
                 'Ignoring odometry with invalid orientation: %s' % error
             )
             return
-        self.sensor_position = (
-            self.robot_position
-            + self.body_to_map_rotation @ self._sensor_offset()
+        robot_position = np.array(
+            [position.x, position.y, position.z], dtype=np.float32
         )
+        stamp_ns = stamp_nanoseconds(message.header.stamp)
+        with self.pose_lock:
+            self.robot_position = robot_position
+            self.body_to_map_rotation = rotation
+            self.sensor_position = (
+                robot_position + rotation @ self._sensor_offset()
+            )
+            self.pose_received = True
+            if (
+                self.pose_history
+                and stamp_ns > 0
+                and stamp_ns < self.pose_history[-1][0]
+            ):
+                self.pose_history.clear()
+            self.pose_history.append((stamp_ns, robot_position, rotation))
 
     def _cloud_callback(self, message):
+        with self.pose_lock:
+            pose_received = self.pose_received
+            pose_history = tuple(self.pose_history)
+        if not pose_received:
+            if not self.warned_waiting_for_odometry:
+                self.get_logger().warning(
+                    'Waiting for 6DoF odometry before fusing terrain clouds'
+                )
+                self.warned_waiting_for_odometry = True
+            return
+        cloud_stamp_ns = stamp_nanoseconds(message.header.stamp)
+        tolerance_s = float(
+            self.get_parameter('pose_sync_tolerance_s').value
+        )
+        pose_sample = pose_sample_for_stamp(
+            pose_history,
+            cloud_stamp_ns,
+            int(tolerance_s * 1_000_000_000),
+        )
+        if pose_sample is None:
+            now_ns = self.get_clock().now().nanoseconds
+            if now_ns - self.last_pose_sync_warning_ns >= 5_000_000_000:
+                self.get_logger().warning(
+                    'Ignoring terrain cloud without synchronized 6DoF pose '
+                    '(tolerance %.3f s)' % tolerance_s
+                )
+                self.last_pose_sync_warning_ns = now_ns
+            return
+        robot_position, body_to_map_rotation = pose_sample
+        sensor_position = (
+            robot_position + body_to_map_rotation @ self._sensor_offset()
+        )
         points = cloud_to_xyz(message)
         stamp = message.header.stamp
         header = Header(stamp=stamp, frame_id=self.map_frame)
         self.raw_pub.publish(make_xyzi_cloud(header, points))
         filtered = geometry_filter(
             points,
-            self.sensor_position,
+            sensor_position,
             float(self.get_parameter('min_range').value),
             float(self.get_parameter('max_range').value),
             float(self.get_parameter('min_relative_z').value),
             float(self.get_parameter('max_relative_z').value),
             float(self.get_parameter('self_filter_radius').value),
-            self_filter_position=self.robot_position,
-            body_to_map_rotation=self.body_to_map_rotation,
+            self_filter_position=robot_position,
+            body_to_map_rotation=body_to_map_rotation,
         )
         self.filtered_pub.publish(make_xyzi_cloud(header, filtered))
         sampled = voxel_downsample(
@@ -243,16 +327,27 @@ class TerrainMapper(Node):
             float(self.get_parameter('voxel_leaf_size').value),
         )
         self.downsampled_pub.publish(make_xyzi_cloud(header, sampled))
+        touched = 0
         if sampled.size:
-            self.grid.update(sampled)
+            touched = self.grid.update(sampled, recompute=False)
         # The body/self-filter region is intentionally unobserved. Fill only
         # the currently occupied footprint so it cannot become a false cliff.
-        self.grid.fill_robot_footprint(
-            float(self.robot_position[0]),
-            float(self.robot_position[1]),
-            float(self.get_parameter('self_filter_radius').value)
+        repaired = self.grid.fill_robot_footprint(
+            float(robot_position[0]),
+            float(robot_position[1]),
+            float(self.get_parameter('footprint_fill_radius').value)
             + self.grid.resolution / math.sqrt(2.0),
+            sample_radius=float(
+                self.get_parameter('footprint_fill_sample_radius').value
+            ),
+            recompute=False,
         )
+        interpolated = self.grid.interpolate_small_gaps(
+            float(self.get_parameter('terrain_interpolation_radius').value),
+            recompute=False,
+        )
+        if touched or repaired or interpolated:
+            self.grid.recompute_layers()
         self.cloud_count += 1
         publish_every = max(
             1, int(self.get_parameter('publish_every_n_clouds').value)
@@ -306,7 +401,18 @@ class TerrainMapper(Node):
             )
         )
         self.costmap_pub.publish(self._occupancy_grid(header, self.grid.cost))
-        if self.grid_map_pub is not None:
+        grid_map_every = max(
+            1,
+            int(
+                self.get_parameter(
+                    'publish_grid_map_every_n_clouds'
+                ).value
+            ),
+        )
+        if (
+            self.grid_map_pub is not None
+            and self.cloud_count % grid_map_every == 0
+        ):
             self.grid_map_pub.publish(self._grid_map_message(header))
 
     def _grid_map_message(self, header):
@@ -358,21 +464,25 @@ class TerrainMapper(Node):
                 source = getattr(self.grid, name)
                 valid = known & np.isfinite(source)
                 values[valid] = source[valid]
+            # GridMap matrices use [x, y] indices and index (0, 0) is at the
+            # positive-x/positive-y corner. ElevationGrid uses [y, x] with a
+            # negative-x/negative-y origin, so transpose and reverse both axes.
+            grid_map_values = np.flip(values, axis=(0, 1)).T
             array = Float32MultiArray()
             array.layout.dim = [
                 MultiArrayDimension(
                     label='column_index',
-                    size=self.grid.width,
-                    stride=self.grid.height * self.grid.width,
+                    size=grid_map_values.shape[1],
+                    stride=grid_map_values.size,
                 ),
                 MultiArrayDimension(
                     label='row_index',
-                    size=self.grid.height,
-                    stride=self.grid.height,
+                    size=grid_map_values.shape[0],
+                    stride=grid_map_values.shape[0],
                 ),
             ]
             array.layout.data_offset = 0
-            array.data = values.ravel(order='F').tolist()
+            array.data = grid_map_values.ravel(order='F').tolist()
             message.data.append(array)
         return message
 
@@ -394,11 +504,14 @@ class TerrainMapper(Node):
 def main(args=None):
     rclpy.init(args=args)
     node = TerrainMapper()
+    executor = MultiThreadedExecutor(num_threads=2)
+    executor.add_node(node)
     try:
-        rclpy.spin(node)
+        executor.spin()
     except KeyboardInterrupt:
         pass
     finally:
+        executor.shutdown()
         node.destroy_node()
         if rclpy.ok():
             rclpy.shutdown()

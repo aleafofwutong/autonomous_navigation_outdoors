@@ -10,11 +10,13 @@
                             topic_name="/controller_selector"/>
         <RateController hz="0.5">
           <RecoveryNode number_of_retries="1" name="ComputeTerrainPath">
-            <ReactiveSequence>
+            <ReactiveSequence name="ComputeAndPromoteTerrainWaypointPath">
               <RemovePassedGoals input_goals="{goals}" output_goals="{goals}"
                                  radius="0.50"/>
-              <ComputePathThroughPoses goals="{goals}" path="{path}"
+              <ComputePathThroughPoses goals="{goals}" path="{candidate_path}"
                                        planner_id="{selected_planner}"/>
+              <!-- A failed replan must not replace the path being controlled. -->
+              <SetBlackboard value="{candidate_path}" output_key="path"/>
             </ReactiveSequence>
             <ClearEntireCostmap
               name="ClearGlobalCostmap"

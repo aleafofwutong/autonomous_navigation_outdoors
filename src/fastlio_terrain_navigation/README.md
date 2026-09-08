@@ -154,15 +154,30 @@ ros2 topic pub --once /controller_selector std_msgs/msg/String "{data: FollowPat
 
 The `NavigateToPose` behavior tree follows the stable-path strategy used by
 [GENISOM RoamerX Open](https://github.com/zsibot/genisom_roamerx_open) and the
-upstream Nav2 consistent-replanning tree. It checks at 2 Hz, but computes a new
-global path only when the goal changes, the current path becomes invalid, or
-the path reaches its 10 second refresh interval. This avoids resetting MPPI
-with an equivalent path every second while still reacting quickly when the
-terrain costmap blocks the route. Turning in place counts as progress, and the
-MPPI horizon covers three seconds so a descent followed by a corner is sampled
-as one maneuver. If the selected controller still fails, DWB gets one chance
-to continue the same remaining path before costmap recovery begins. A new goal
-interrupts the current action.
+upstream Nav2 consistent-replanning tree. It computes an initial path
+immediately, replans immediately when the goal changes, and otherwise refreshes
+the global path every 30 seconds. Both planning triggers write to a candidate
+path first and copy it unchanged to the active path only after planning
+succeeds. Humble's `IsPathValid` checks the complete polygon footprint,
+while SmacPlanner2D generates a center-cell path; using both caused a safe ramp
+path to be rejected and resent at 2 Hz. It is intentionally omitted here.
+MPPI and DWB still collision-check the full footprint on every control cycle,
+and the periodic global refresh routes around newly mapped obstacles. This
+avoids replacing a reachable tolerance endpoint during the final turn and
+resetting MPPI with an equivalent path every second. Replans are first written
+to a candidate path, so a failed plan cannot erase the path currently being
+followed. Turning in place counts as progress, but small sampled angular
+dithering does not, and the MPPI
+horizon covers three seconds so a descent followed by a corner is sampled as
+one maneuver. MPPI's velocity-deadband critic rejects commands too small for
+the velocity smoother or a quadruped gait controller to execute. Final-yaw
+optimization starts only inside the XY goal tolerance so the differential
+drive model cannot strand an uncorrectable lateral error at a sharp final
+turn. If the selected controller fails, the local costmap is cleared and that
+controller is retried once before DWB gets the remaining path. DWB's symmetric
+angular samples include zero so path-heading convergence cannot oscillate
+indefinitely between the two nearest nonzero samples. A new goal interrupts
+the current action.
 
 RoamerX's `1.5 m/s` speed limit, narrow footprint, and 2D laser-only costmap
 are intentionally not copied: this package keeps the measured-terrain layers,
@@ -214,12 +229,46 @@ ros2 launch fastlio_terrain_navigation gazebo_terrain_demo.launch.py
 Set `gui:=false` for a headless run, `rviz:=false` to disable RViz, or
 `exploration:=false` to drive manually through `/cmd_vel`. The finite world
 contains a traversable ramp, a 25 cm step, a 42 degree ramp, a wall, an
-overhang and a floor opening for cliff detection. Gazebo publishes lidar data
-in `lidar_link`; `registered_cloud_bridge` transforms it into the `map` frame
-before the existing filter, voxel grid and elevation layers process it. A
-Gazebo-pose-driven surface sampler supplements the sparse Ray returns only
-inside the current 7 m sensor radius, so exploration never receives the full
-world in advance.
+overhang and a floor opening for cliff detection. By default, a range-limited
+ideal terrain sensor supplies the mapper with one internally consistent cloud
+surface for deterministic navigation tests; it observes only the current 7 m
+neighborhood and never receives the full world in advance. The simulated
+32-line Ray lidar is still transformed from `lidar_link` into `map` and
+published separately on `/gazebo/registered_points` for sensor and alignment
+inspection. Terrain clouds are self-filtered with the nearest buffered 6DoF
+odometry sample at the cloud timestamp. Frames without a pose inside
+`pose_sync_tolerance_s` are dropped so delayed scans cannot burn moving robot
+returns into the persistent overhang and cliff layers. The Gazebo registration
+bridge allows a latest-transform fallback only inside a bounded 30 ms window
+and stamps the output with the transform actually used. Older scans are
+dropped instead of being transformed with an unrelated robot pose. The Gazebo
+bridge also removes the X30 body envelope in the lidar frame before TF lookup,
+so transform latency cannot move a body return outside the map-frame filter.
+The mapper keeps only the newest queued cloud and publishes the large ETH
+GridMap message less frequently than the Nav2 costmap to prevent stale sensor
+callbacks from accumulating. Pose and cloud callbacks run in separate executor
+groups, so expensive map serialization cannot starve the 6DoF pose history at
+high simulation rates. Its footprint repair is limited to the padded robot
+footprint plus cell-center discretization; the mapper self-filter is kept
+inside that repair region so it cannot create a lethal enclosed-unknown ring.
+The repair may sample measured ground up to 1.5 m away to bridge the lidar's
+near-field ground blind spot, but it still marks only cells under the physical
+footprint as known. A bounded `0.4 m` interpolation closes enclosed gaps
+between lidar scan bands without expanding the measured map boundary; gaps
+whose surrounding height span exceeds the maximum step height stay unknown.
+Point fusion and footprint repair share one derived-layer update, and enclosed
+unknown regions are found by SciPy's native binary propagation instead of a
+Python cell-by-cell flood fill. The ground estimate keeps the lower surface
+under genuine overhangs but bounds isolated downward range errors and permits
+nearby repeated ground returns to recover immediately; a single noisy return
+therefore cannot leave a permanent false step across an otherwise flat route.
+
+Set `synthetic_sensor:=false` to feed only the registered Gazebo Ray returns to
+the mapper. The bridge uses a multithreaded executor so TF callbacks can supply
+the requested cloud-time transform while the point-cloud callback waits. The
+two sources are never fused into the same terrain map: mixing ideal samples
+with noisy Ray returns can alternate two slightly different ramp surfaces in
+adjacent cells and create transient false slopes.
 
 ## Tests
 

@@ -136,6 +136,88 @@ def test_robot_self_filter_hole_is_filled_from_ground_annulus():
     assert grid.cost[row, column] < LETHAL_COST
 
 
+def test_robot_footprint_preserves_real_overhang_span():
+    grid = make_grid()
+    set_surface(grid, np.zeros((11, 11), dtype=np.float32))
+    row, column = grid.world_to_cell(0.55, 0.55)
+    grid.maximum[row, column] = 0.70
+    grid.recompute_layers()
+    assert grid.overhang[row, column]
+
+    changed = grid.fill_robot_footprint(0.55, 0.55, 0.20)
+
+    assert changed == 0
+    assert grid.overhang[row, column]
+    assert grid.cost[row, column] == LETHAL_COST
+
+
+def test_robot_footprint_can_sample_beyond_lidar_ground_blind_spot():
+    grid = make_grid(size=31)
+    center = 1.55
+    x, y = grid.cell_centers()
+    distance = np.hypot(x - center, y - center)
+    measured_ring = (distance >= 1.15) & (distance <= 1.50)
+    grid.elevation[measured_ring] = 0.0
+    grid.minimum[measured_ring] = 0.0
+    grid.maximum[measured_ring] = 0.0
+    grid.point_count[measured_ring] = 1
+
+    changed = grid.fill_robot_footprint(
+        center, center, 0.50, sample_radius=1.50
+    )
+
+    row, column = grid.world_to_cell(center, center)
+    assert changed > 0
+    assert grid.known[row, column]
+    assert grid.cost[row, column] < LETHAL_COST
+
+
+def test_small_enclosed_lidar_sampling_gap_is_interpolated():
+    grid = make_grid(size=31)
+    elevation = np.zeros((31, 31), dtype=np.float32)
+    observed = np.ones((31, 31), dtype=bool)
+    observed[:, 13:18] = False
+    grid.elevation[observed] = elevation[observed]
+    grid.minimum[observed] = elevation[observed]
+    grid.maximum[observed] = elevation[observed]
+    grid.point_count[observed] = 1
+
+    changed = grid.interpolate_small_gaps(0.40)
+
+    assert changed > 0
+    assert np.all(grid.known[5:-5, 13:18])
+    assert np.all(grid.cost[5:-5, 13:18] < LETHAL_COST)
+
+
+def test_interpolation_does_not_expand_open_unknown_boundary():
+    grid = make_grid(size=31)
+    grid.elevation[:, :12] = 0.0
+    grid.minimum[:, :12] = 0.0
+    grid.maximum[:, :12] = 0.0
+    grid.point_count[:, :12] = 1
+
+    grid.interpolate_small_gaps(0.40)
+
+    assert not np.any(grid.known[:, 12:])
+
+
+def test_interpolation_does_not_bridge_excessive_step_height():
+    grid = make_grid(size=31)
+    grid.elevation[:, :13] = 0.0
+    grid.minimum[:, :13] = 0.0
+    grid.maximum[:, :13] = 0.0
+    grid.point_count[:, :13] = 1
+    grid.elevation[:, 18:] = 0.40
+    grid.minimum[:, 18:] = 0.40
+    grid.maximum[:, 18:] = 0.40
+    grid.point_count[:, 18:] = 1
+
+    for _ in range(3):
+        grid.interpolate_small_gaps(0.40)
+
+    assert np.all(np.any(~grid.known[5:-5, 13:18], axis=1))
+
+
 def test_float32_scan_lines_do_not_leave_unknown_grid_stripes():
     grid = ElevationGrid(
         resolution=0.1,
@@ -154,6 +236,24 @@ def test_float32_scan_lines_do_not_leave_unknown_grid_stripes():
     grid.update(points)
 
     assert np.count_nonzero(grid.known) == points.shape[0]
+
+
+def test_single_low_return_does_not_permanently_poison_flat_elevation():
+    grid = make_grid()
+    x, y = grid.cell_centers()
+    flat = np.column_stack((x.ravel(), y.ravel(), np.zeros(x.size)))
+    grid.update(flat)
+
+    grid.update(np.array([[0.55, 0.55, -0.12]], dtype=np.float32))
+    row, column = grid.world_to_cell(0.55, 0.55)
+
+    assert grid.elevation[row, column] >= -0.04
+    assert grid.cost[row, column] < LETHAL_COST
+
+    grid.update(np.array([[0.55, 0.55, 0.0]], dtype=np.float32))
+
+    assert grid.elevation[row, column] == 0.0
+    assert grid.cost[row, column] < LETHAL_COST
 
 
 def test_voxel_downsample_returns_centroid():

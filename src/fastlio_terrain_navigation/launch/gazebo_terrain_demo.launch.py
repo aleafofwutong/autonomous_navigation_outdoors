@@ -3,6 +3,7 @@
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
+from launch.conditions import IfCondition, UnlessCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
@@ -17,12 +18,14 @@ def generate_launch_description():
     rviz = LaunchConfiguration('rviz')
     exploration = LaunchConfiguration('exploration')
     start_nav2 = LaunchConfiguration('start_nav2')
+    synthetic_sensor = LaunchConfiguration('synthetic_sensor')
 
     return LaunchDescription([
         DeclareLaunchArgument('gui', default_value='true'),
         DeclareLaunchArgument('rviz', default_value='true'),
         DeclareLaunchArgument('exploration', default_value='true'),
         DeclareLaunchArgument('start_nav2', default_value='true'),
+        DeclareLaunchArgument('synthetic_sensor', default_value='true'),
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(
                 gazebo_share + '/launch/gazebo.launch.py'
@@ -65,13 +68,26 @@ def generate_launch_description():
             executable='registered_cloud_bridge',
             name='registered_cloud_bridge',
             output='screen',
+            condition=UnlessCondition(synthetic_sensor),
             parameters=[{'use_sim_time': True}],
+        ),
+        Node(
+            package='fastlio_terrain_navigation',
+            executable='registered_cloud_bridge',
+            name='gazebo_registered_cloud_visualizer',
+            output='screen',
+            condition=IfCondition(synthetic_sensor),
+            parameters=[{
+                'use_sim_time': True,
+                'output_topic': '/gazebo/registered_points',
+            }],
         ),
         Node(
             package='fastlio_terrain_navigation',
             executable='gazebo_terrain_sensor',
             name='gazebo_terrain_sensor',
             output='screen',
+            condition=IfCondition(synthetic_sensor),
             parameters=[{'use_sim_time': True}],
         ),
         Node(

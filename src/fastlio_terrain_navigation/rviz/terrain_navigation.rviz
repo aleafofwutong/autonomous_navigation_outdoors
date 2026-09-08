@@ -70,6 +70,33 @@ Visualization Manager:
           Axis: Z
           Channel Name: intensity
           Class: rviz_default_plugins/PointCloud2
+          Color: 245; 150; 40
+          Color Transformer: FlatColor
+          Decay Time: 0
+          Enabled: false
+          Name: Gazebo Ray Registered
+          Position Transformer: XYZ
+          Selectable: true
+          Size (Pixels): 2
+          Size (m): 0.025
+          Style: Points
+          Topic:
+            Depth: 2
+            Durability Policy: Volatile
+            History Policy: Keep Last
+            Reliability Policy: Best Effort
+            Value: /gazebo/registered_points
+          Use Fixed Frame: true
+          Value: true
+        - Alpha: 0.55
+          Autocompute Intensity Bounds: true
+          Autocompute Value Bounds:
+            Max Value: 2
+            Min Value: -2
+            Value: true
+          Axis: Z
+          Channel Name: intensity
+          Class: rviz_default_plugins/PointCloud2
           Color Transformer: AxisColor
           Decay Time: 0
           Enabled: false

@@ -1,4 +1,4 @@
-<!-- Keep valid paths stable while allowing runtime planner/controller selection. -->
+<!-- Keep paths stable while allowing runtime planner/controller selection. -->
 <root main_tree_to_execute="MainTree">
   <BehaviorTree ID="MainTree">
     <RecoveryNode number_of_retries="5" name="TerrainNavigation">
@@ -9,29 +9,46 @@
         <ControllerSelector selected_controller="{selected_controller}"
                             default_controller="FollowPath"
                             topic_name="/controller_selector"/>
-        <RateController hz="2.0">
-          <RecoveryNode number_of_retries="1" name="ComputeTerrainPath">
-            <Fallback name="ReplanWhenRequired">
-              <ReactiveSequence name="KeepUsablePath">
-                <Inverter>
-                  <PathExpiringTimer seconds="10.0" path="{path}"/>
-                </Inverter>
-                <Inverter>
-                  <GlobalUpdatedGoal/>
-                </Inverter>
-                <IsPathValid path="{path}"/>
-              </ReactiveSequence>
-              <ComputePathToPose goal="{goal}" path="{path}"
+        <GoalUpdatedController>
+          <RecoveryNode number_of_retries="1"
+                        name="ComputeUpdatedGoalTerrainPath">
+            <Sequence name="ComputeAndPromoteUpdatedGoalPath">
+              <ComputePathToPose goal="{goal}" path="{candidate_path}"
                                  planner_id="{selected_planner}"/>
-            </Fallback>
+              <SetBlackboard value="{candidate_path}" output_key="path"/>
+            </Sequence>
             <ClearEntireCostmap
-              name="ClearGlobalCostmap"
+              name="ClearGlobalCostmapForUpdatedGoal"
               service_name="global_costmap/clear_entirely_global_costmap"/>
           </RecoveryNode>
-        </RateController>
+        </GoalUpdatedController>
+        <Fallback name="ReplanAtThirtySecondInterval">
+          <Inverter>
+            <PathExpiringTimer seconds="30.0" path="{path}"/>
+          </Inverter>
+          <RecoveryNode number_of_retries="1"
+                        name="ComputePeriodicTerrainPath">
+            <Sequence name="ComputeAndPromotePeriodicPath">
+              <ComputePathToPose goal="{goal}" path="{candidate_path}"
+                                 planner_id="{selected_planner}"/>
+              <!-- A failed refresh must not erase the path being followed. -->
+              <SetBlackboard value="{candidate_path}" output_key="path"/>
+            </Sequence>
+            <ClearEntireCostmap
+              name="ClearGlobalCostmapForPeriodicReplan"
+              service_name="global_costmap/clear_entirely_global_costmap"/>
+          </RecoveryNode>
+        </Fallback>
         <RecoveryNode number_of_retries="1" name="FollowTerrainPath">
-          <Fallback name="FallbackToDwbOnControllerFailure">
-            <FollowPath path="{path}" controller_id="{selected_controller}"/>
+          <Fallback name="FallbackToDwbOnRepeatedControllerFailure">
+            <RecoveryNode number_of_retries="1"
+                          name="RetrySelectedControllerAfterLocalClear">
+              <FollowPath path="{path}"
+                          controller_id="{selected_controller}"/>
+              <ClearEntireCostmap
+                name="ClearLocalCostmapBeforeControllerRetry"
+                service_name="local_costmap/clear_entirely_local_costmap"/>
+            </RecoveryNode>
             <FollowPath path="{path}" controller_id="DWB"/>
           </Fallback>
           <ClearEntireCostmap

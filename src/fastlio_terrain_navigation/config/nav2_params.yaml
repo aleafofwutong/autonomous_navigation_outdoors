@@ -17,8 +17,7 @@ bt_navigator:
       - nav2_back_up_action_bt_node
       - nav2_clear_costmap_service_bt_node
       - nav2_goal_updated_condition_bt_node
-      - nav2_globally_updated_goal_condition_bt_node
-      - nav2_is_path_valid_condition_bt_node
+      - nav2_goal_updated_controller_bt_node
       - nav2_path_expiring_timer_condition
       - nav2_rate_controller_bt_node
       - nav2_recovery_node_bt_node
@@ -50,7 +49,8 @@ controller_server:
     progress_checker:
       plugin: nav2_controller::PoseProgressChecker
       required_movement_radius: 0.08
-      required_movement_angle: 0.15
+      # Do not let DWB's one-sample angular dithering reset the progress timer.
+      required_movement_angle: 0.20
       movement_time_allowance: 10.0
     goal_checker:
       plugin: nav2_controller::SimpleGoalChecker
@@ -80,7 +80,8 @@ controller_server:
         time_step: 4
       critics: [ConstraintCritic, CostCritic, GoalCritic,
                 GoalAngleCritic, PathAlignCritic, PathFollowCritic,
-                PathAngleCritic, PreferForwardCritic]
+                PathAngleCritic, PreferForwardCritic,
+                VelocityDeadbandCritic]
       ConstraintCritic:
         enabled: true
         cost_power: 1
@@ -102,8 +103,10 @@ controller_server:
       GoalAngleCritic:
         enabled: true
         cost_power: 1
-        cost_weight: 2.5
-        threshold_to_consider: 0.45
+        cost_weight: 5.0
+        # Final yaw must not take over before the differential-drive model is
+        # inside the position tolerance, or the remaining lateral error stalls.
+        threshold_to_consider: 0.20
       PathAlignCritic:
         enabled: true
         cost_power: 1
@@ -131,6 +134,13 @@ controller_server:
         cost_power: 1
         cost_weight: 0.5
         threshold_to_consider: 0.75
+      VelocityDeadbandCritic:
+        enabled: true
+        cost_power: 1
+        cost_weight: 35.0
+        # Stay above both the smoother's 0.01 deadband and velocities that a
+        # quadruped gait controller cannot reliably execute.
+        deadband_velocities: [0.05, 0.0, 0.10]
     DWB:
       plugin: dwb_core::DWBLocalPlanner
       debug_trajectory_details: true
@@ -150,7 +160,8 @@ controller_server:
       decel_lim_theta: -2.0
       vx_samples: 24
       vy_samples: 1
-      vtheta_samples: 32
+      # An odd count includes zero in the symmetric angular sample range.
+      vtheta_samples: 33
       sim_time: 1.6
       linear_granularity: 0.04
       angular_granularity: 0.025

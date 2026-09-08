@@ -1,6 +1,7 @@
 """Drive the kinematic Gazebo quadruped from planar velocity commands."""
 
 import math
+import time
 
 import numpy as np
 import rclpy
@@ -11,6 +12,16 @@ from rclpy.node import Node
 
 from .geometry import quaternion_from_euler
 from .terrain_simulator import terrain_height
+
+
+def request_has_timed_out(future, started_at, now, timeout_s):
+    """Return whether an unresolved Gazebo service request is stale."""
+    return (
+        future is not None
+        and not future.done()
+        and started_at is not None
+        and now - started_at > timeout_s
+    )
 
 
 def terrain_pose(x, y, yaw, sample=0.08):
@@ -44,6 +55,7 @@ class GazeboMotionBridge(Node):
         self.declare_parameter('max_linear_speed', 0.8)
         self.declare_parameter('max_angular_speed', 1.2)
         self.declare_parameter('command_timeout_s', 0.5)
+        self.declare_parameter('service_request_timeout_s', 0.5)
 
         self.entity_name = str(self.get_parameter('entity_name').value)
         self.x = float(self.get_parameter('initial_x').value)
@@ -54,6 +66,8 @@ class GazeboMotionBridge(Node):
         self.last_update = None
         self.last_command = None
         self.pending_request = None
+        self.pending_request_started = None
+        self.last_request_warning = -math.inf
         self.client = self.create_client(
             SetEntityState,
             str(self.get_parameter('set_entity_state_service').value),
@@ -107,11 +121,30 @@ class GazeboMotionBridge(Node):
         )
         if not self.client.service_is_ready():
             return
-        if (
-            self.pending_request is not None
-            and not self.pending_request.done()
-        ):
-            return
+        if self.pending_request is not None:
+            monotonic_now = time.monotonic()
+            request_timeout = float(
+                self.get_parameter('service_request_timeout_s').value
+            )
+            if request_has_timed_out(
+                self.pending_request,
+                self.pending_request_started,
+                monotonic_now,
+                request_timeout,
+            ):
+                self.pending_request.cancel()
+                self.pending_request = None
+                self.pending_request_started = None
+                if monotonic_now - self.last_request_warning >= 5.0:
+                    self.get_logger().warning(
+                        'Gazebo pose update timed out; retrying latest pose'
+                    )
+                    self.last_request_warning = monotonic_now
+            elif not self.pending_request.done():
+                return
+            else:
+                self.pending_request = None
+                self.pending_request_started = None
         self._set_pose(linear, angular)
 
     def _set_pose(self, linear, angular):
@@ -131,6 +164,7 @@ class GazeboMotionBridge(Node):
         state.twist.angular.z = angular
         request = SetEntityState.Request(state=state)
         self.pending_request = self.client.call_async(request)
+        self.pending_request_started = time.monotonic()
 
 
 def main(args=None):
