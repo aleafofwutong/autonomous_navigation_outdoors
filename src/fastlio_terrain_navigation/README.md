@@ -226,6 +226,13 @@ six-degree-of-freedom ground-truth odometry, Nav2 and autonomous exploration:
 ros2 launch fastlio_terrain_navigation gazebo_terrain_demo.launch.py
 ```
 
+Only one terrain-navigation pipeline may run in a given `ROS_DOMAIN_ID`.
+Launch files hold a process lock and reject a second instance before it can
+publish another `/odom`, terrain map, TF transform or path. Stop the existing
+launch with `Ctrl+C` before restarting it. Boolean launch arguments accept
+only `true`, `false`, `1` or `0`; invalid values are rejected before Gazebo or
+any navigation nodes start.
+
 Set `gui:=false` for a headless run, `rviz:=false` to disable RViz, or
 `exploration:=false` to drive manually through `/cmd_vel`. The finite world
 contains a traversable ramp, a 25 cm step, a 42 degree ramp, a wall, an

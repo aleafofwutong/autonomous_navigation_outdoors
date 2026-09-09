@@ -2,12 +2,34 @@
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
+from launch.actions import (
+    DeclareLaunchArgument,
+    IncludeLaunchDescription,
+    OpaqueFunction,
+)
 from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import Command, LaunchConfiguration
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
+
+from fastlio_terrain_navigation.launch_guard import (
+    acquire_process_lock,
+    parse_launch_boolean,
+)
+
+
+def _prepare_launch(context):
+    for name in (
+        'use_sim_time',
+        'simulation',
+        'start_nav2',
+        'rviz',
+        'exploration',
+    ):
+        parse_launch_boolean(LaunchConfiguration(name).perform(context), name)
+    acquire_process_lock('navigation_pipeline')
+    return []
 
 
 def generate_launch_description():
@@ -41,6 +63,7 @@ def generate_launch_description():
             'explorer_params', default_value=explorer_params
         ),
         DeclareLaunchArgument('nav2_params', default_value=nav2_params),
+        OpaqueFunction(function=_prepare_launch),
         Node(
             package='robot_state_publisher',
             executable='robot_state_publisher',
