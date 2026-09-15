@@ -20,6 +20,7 @@ def generate_launch_description():
     )
     params_file = LaunchConfiguration('params_file')
     use_sim_time = LaunchConfiguration('use_sim_time')
+    output_cmd_vel_topic = LaunchConfiguration('output_cmd_vel_topic')
     common_parameters = [params_file, {'use_sim_time': use_sim_time}]
     lifecycle_nodes = [
         'controller_server',
@@ -33,6 +34,9 @@ def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument('params_file', default_value=default_params),
         DeclareLaunchArgument('use_sim_time', default_value='false'),
+        DeclareLaunchArgument(
+            'output_cmd_vel_topic', default_value='/cmd_vel'
+        ),
         Node(
             package='nav2_controller',
             executable='controller_server',
@@ -61,6 +65,7 @@ def generate_launch_description():
             name='behavior_server',
             output='screen',
             parameters=common_parameters,
+            remappings=[('cmd_vel', output_cmd_vel_topic)],
         ),
         Node(
             package='nav2_bt_navigator',
@@ -87,7 +92,7 @@ def generate_launch_description():
             parameters=common_parameters,
             remappings=[
                 ('cmd_vel', 'cmd_vel_nav'),
-                ('cmd_vel_smoothed', 'cmd_vel'),
+                ('cmd_vel_smoothed', output_cmd_vel_topic),
             ],
         ),
         Node(

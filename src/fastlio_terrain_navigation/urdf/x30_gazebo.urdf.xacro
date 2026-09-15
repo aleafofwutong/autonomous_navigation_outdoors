@@ -51,7 +51,10 @@
           <vertical>
             <samples>32</samples>
             <resolution>1.0</resolution>
-            <min_angle>-0.61086524</min_angle>
+            <!-- The downward return starts near 0.61 m on level ground. This
+                 keeps the measured surface connected to the strictly bounded
+                 footprint repair without assuming unknown terrain is safe. -->
+            <min_angle>-0.95993109</min_angle>
             <max_angle>0.26179939</max_angle>
           </vertical>
         </scan>

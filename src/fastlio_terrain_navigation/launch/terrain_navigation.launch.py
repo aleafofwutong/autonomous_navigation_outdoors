@@ -26,6 +26,8 @@ def _prepare_launch(context):
         'start_nav2',
         'rviz',
         'exploration',
+        'publish_robot_state',
+        'publish_grid_map',
     ):
         parse_launch_boolean(LaunchConfiguration(name).perform(context), name)
     acquire_process_lock('navigation_pipeline')
@@ -44,6 +46,13 @@ def generate_launch_description():
     start_nav2 = LaunchConfiguration('start_nav2')
     start_rviz = LaunchConfiguration('rviz')
     exploration = LaunchConfiguration('exploration')
+    publish_robot_state = LaunchConfiguration('publish_robot_state')
+    publish_grid_map = ParameterValue(
+        LaunchConfiguration('publish_grid_map'), value_type=bool
+    )
+    input_cloud_topic = LaunchConfiguration('input_cloud_topic')
+    input_odometry_topic = LaunchConfiguration('input_odometry_topic')
+    map_frame = LaunchConfiguration('map_frame')
     robot_description_file = LaunchConfiguration('robot_description_file')
     robot_description = ParameterValue(
         Command(['xacro ', robot_description_file]), value_type=str
@@ -55,6 +64,18 @@ def generate_launch_description():
         DeclareLaunchArgument('start_nav2', default_value='true'),
         DeclareLaunchArgument('rviz', default_value='true'),
         DeclareLaunchArgument('exploration', default_value='false'),
+        DeclareLaunchArgument('publish_robot_state', default_value='true'),
+        DeclareLaunchArgument('publish_grid_map', default_value='true'),
+        DeclareLaunchArgument(
+            'input_cloud_topic', default_value='/cloud_registered'
+        ),
+        DeclareLaunchArgument(
+            'input_odometry_topic', default_value='/Odometry'
+        ),
+        DeclareLaunchArgument('map_frame', default_value='map'),
+        DeclareLaunchArgument(
+            'output_cmd_vel_topic', default_value='/cmd_vel'
+        ),
         DeclareLaunchArgument(
             'robot_description_file', default_value=xacro_file
         ),
@@ -69,6 +90,7 @@ def generate_launch_description():
             executable='robot_state_publisher',
             name='robot_state_publisher',
             output='screen',
+            condition=IfCondition(publish_robot_state),
             parameters=[{
                 'use_sim_time': use_sim_time,
                 'robot_description': robot_description,
@@ -87,7 +109,11 @@ def generate_launch_description():
             executable='fastlio_pose_bridge',
             name='fastlio_pose_bridge',
             output='screen',
-            parameters=[{'use_sim_time': use_sim_time}],
+            parameters=[{
+                'use_sim_time': use_sim_time,
+                'input_topic': input_odometry_topic,
+                'map_frame': map_frame,
+            }],
         ),
         Node(
             package='fastlio_terrain_navigation',
@@ -96,7 +122,12 @@ def generate_launch_description():
             output='screen',
             parameters=[
                 LaunchConfiguration('mapper_params'),
-                {'use_sim_time': use_sim_time},
+                {
+                    'use_sim_time': use_sim_time,
+                    'input_cloud_topic': input_cloud_topic,
+                    'map_frame': map_frame,
+                    'publish_grid_map': publish_grid_map,
+                },
             ],
         ),
         Node(
@@ -125,6 +156,9 @@ def generate_launch_description():
             launch_arguments={
                 'use_sim_time': use_sim_time,
                 'params_file': LaunchConfiguration('nav2_params'),
+                'output_cmd_vel_topic': LaunchConfiguration(
+                    'output_cmd_vel_topic'
+                ),
             }.items(),
         ),
         Node(

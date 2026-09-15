@@ -189,6 +189,30 @@ def test_small_enclosed_lidar_sampling_gap_is_interpolated():
     assert np.all(grid.cost[5:-5, 13:18] < LETHAL_COST)
 
 
+def test_interpolation_connects_footprint_to_nearby_measured_ground():
+    grid = make_grid(size=41)
+    center = 2.05
+    x, y = grid.cell_centers()
+    distance = np.hypot(x - center, y - center)
+    measured = (distance >= 0.62) & (distance <= 1.50)
+    grid.elevation[measured] = 0.0
+    grid.minimum[measured] = 0.0
+    grid.maximum[measured] = 0.0
+    grid.point_count[measured] = 1
+    grid.fill_robot_footprint(
+        center, center, 0.50, sample_radius=1.50, recompute=False
+    )
+    blind_ring = (distance > 0.50) & (distance < 0.62)
+
+    assert np.any(~grid.known[blind_ring])
+    changed = grid.interpolate_small_gaps(0.40)
+
+    assert changed > 0
+    assert np.all(grid.known[blind_ring])
+    assert np.all(grid.inferred[blind_ring])
+    assert np.all(grid.cost[blind_ring] < LETHAL_COST)
+
+
 def test_interpolation_does_not_expand_open_unknown_boundary():
     grid = make_grid(size=31)
     grid.elevation[:, :12] = 0.0

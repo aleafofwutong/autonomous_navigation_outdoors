@@ -340,7 +340,12 @@ class ElevationGrid:
         footprint = dx ** 2 + dy ** 2 <= radius_cells ** 2
         known = self.known & np.isfinite(self.elevation)
         observed = known & ~self.inferred
-        closed = ndimage.binary_closing(observed, structure=footprint)
+        # Use the bounded robot-footprint repair as geometric support so a
+        # narrow lidar blind ring can be closed at startup. Heights and the
+        # step-safety check below still come only from measured observations;
+        # inferred cells therefore cannot propagate elevation into an open
+        # unknown boundary.
+        closed = ndimage.binary_closing(known, structure=footprint)
         candidates = closed & ~known
         if not np.any(candidates):
             return 0

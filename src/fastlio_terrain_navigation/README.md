@@ -70,6 +70,35 @@ ros2 launch fastlio_terrain_navigation terrain_navigation.launch.py \
   simulation:=false
 ```
 
+For perception-only deployment on physical hardware, use the dedicated safe
+launch instead. It starts only the 6DoF pose bridge and terrain mapper; it does
+not start Nav2, autonomous exploration, Gazebo, a controller, a velocity
+smoother, or any `/cmd_vel` publisher:
+
+```bash
+ros2 launch fastlio_terrain_navigation terrain_mapping_only.launch.py \
+  use_sim_time:=false \
+  publish_grid_map:=false
+```
+
+The mapping-only launch holds the same single-instance lock as the full
+navigation pipeline, preventing both from publishing odometry and maps at the
+same time. Its default inputs remain `/cloud_registered` and `/Odometry`.
+
+For a physical-computer deployment check, start the complete Nav2 stack with
+its velocity output isolated from the robot command topic:
+
+```bash
+ros2 launch fastlio_terrain_navigation physical_terrain_navigation.launch.py
+```
+
+This starts mapping, Smac/Theta*/NavFn planning, MPPI with DWB fallback, and
+the Nav2 lifecycle manager, but disables autonomous exploration and publishes
+all controller and recovery velocities only on
+`/navigation/dry_run/cmd_vel`. Do not remap `output_cmd_vel_topic` to the robot
+command input until the live point cloud, odometry, cost map, and TF tree have
+been checked in the deployment environment.
+
 Expected inputs are:
 
 | Topic | Type | Meaning |
@@ -275,7 +304,11 @@ the mapper. The bridge uses a multithreaded executor so TF callbacks can supply
 the requested cloud-time transform while the point-cloud callback waits. The
 two sources are never fused into the same terrain map: mixing ideal samples
 with noisy Ray returns can alternate two slightly different ramp surfaces in
-adjacent cells and create transient false slopes.
+adjacent cells and create transient false slopes. The Ray sensor uses a
+`-55 degree` lower elevation angle so level-ground returns begin about `0.61 m`
+from the sensor. This leaves only a bounded gap to the physical footprint
+repair; the mapper does not need to classify a large unobserved disc as safe in
+order to bootstrap exploration.
 
 ## Tests
 
