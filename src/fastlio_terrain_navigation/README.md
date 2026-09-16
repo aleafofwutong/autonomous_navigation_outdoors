@@ -99,6 +99,64 @@ all controller and recovery velocities only on
 command input until the live point cloud, odometry, cost map, and TF tree have
 been checked in the deployment environment.
 
+## Red-ribbon road following
+
+`red_boundary_navigation.launch.py` follows a road bounded by two continuous,
+4 cm wide red ribbons mounted 1.20 m above the ground. It uses only classical
+OpenCV: the two HSV red hue intervals, morphology, probabilistic Hough
+segments, and robust left/right fitting. No learned detector or prior road map
+is used. Segment pairing is evaluated only on image rows where tape was
+actually observed; this avoids swapping elevated tapes after extrapolating
+them through the optical horizon.
+
+The controller is fail-closed. It requires both ribbons for three consecutive
+frames and stops on a stale image. Calibrated rays intersect the known 1.20 m
+tape plane, producing metric left/right boundaries at ground level. Before a
+command is published, the controller checks the current and 0.8 s predicted
+motion of the full rectangular body, inflated by an 18 cm boundary margin.
+It also stops when the 2.5D terrain map ahead is unknown or blocked. Detected
+boundaries are published as `/red_boundary/boundary_cloud` for RViz, with
+intensity 1 for the left and 2 for the right boundary.
+
+Detection and dry-run command inspection:
+
+```bash
+ros2 launch fastlio_terrain_navigation red_boundary_navigation.launch.py \
+  image_topic:=/sentry_env_sense/camera_0/image
+```
+
+The default is deliberately non-moving: `motion_enabled:=false`,
+`camera_pose_verified:=false`, and output on `/navigation/dry_run/cmd_vel`.
+Supply the measured intrinsics on the configured `CameraInfo` topic and replace
+`camera_{x,y,height,roll_deg,pitch_down_deg,yaw_deg}` in the parameter file.
+After checking the selected camera is forward-facing, both metric boundaries
+stay aligned with the real tape, the terrain guard is current, and the physical
+emergency stop is staffed, explicitly confirm the extrinsics and name the gait
+adapter's velocity input topic:
+
+```bash
+ros2 launch fastlio_terrain_navigation red_boundary_navigation.launch.py \
+  camera_pose_verified:=true \
+  motion_enabled:=true \
+  output_cmd_vel_topic:=/REPLACE_WITH_VERIFIED_ROBOT_COMMAND_TOPIC
+```
+
+`camera_pose_verified:=true` is an operator assertion, not automatic
+calibration. With missing `CameraInfo`, an unverified camera pose, either tape
+missing, an implausible metric lane width, insufficient body clearance, or a
+predicted boundary crossing, the node publishes zero velocity. Occlusion or a
+physically incorrect calibration cannot be made safe by software alone, so the
+course must keep both tapes visible and a hardware emergency stop remains
+required.
+
+The verified gait adapter must stop on a stale velocity stream (recommended
+timeout: no more than 0.5 s). A dead ROS process cannot retract the last UDP or
+hardware command after its communication context has already closed.
+
+Useful inspection topics are `/red_boundary/debug_image`,
+`/red_boundary/mask`, `/red_boundary/status`,
+`/red_boundary/tracking_valid`, and `/red_boundary/boundary_cloud`.
+
 Expected inputs are:
 
 | Topic | Type | Meaning |

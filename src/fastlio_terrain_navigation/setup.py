@@ -39,6 +39,7 @@ setup(
             'gazebo_terrain_sensor = fastlio_terrain_navigation.gazebo_terrain_sensor:main',
             'gazebo_motion_bridge = fastlio_terrain_navigation.gazebo_motion_bridge:main',
             'bag_lidar_bridge = fastlio_terrain_navigation.bag_lidar_bridge:main',
+            'red_boundary_follower = fastlio_terrain_navigation.red_boundary_follower:main',
         ],
     },
 )

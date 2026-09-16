@@ -1,0 +1,534 @@
+"""Fail-closed visual road follower for elevated red ribbon boundaries."""
+
+import math
+from threading import Lock
+import time
+
+import cv2
+from cv_bridge import CvBridge, CvBridgeError
+from geometry_msgs.msg import Twist
+from nav_msgs.msg import OccupancyGrid, Odometry
+import numpy as np
+import rclpy
+from rclpy.node import Node
+from rclpy.qos import (
+    DurabilityPolicy,
+    QoSProfile,
+    ReliabilityPolicy,
+    qos_profile_sensor_data,
+)
+from sensor_msgs.msg import CameraInfo, Image, PointCloud2
+from std_msgs.msg import Bool, Header, String
+
+from .geometry import yaw_from_quaternion
+from .pointcloud_utils import make_xyzi_cloud
+from .red_boundary_core import (
+    RedBoundaryConfig,
+    FollowCommand,
+    build_ground_corridor,
+    compute_metric_follow_command,
+    detect_red_boundaries,
+    project_pixels_to_ribbon_ground,
+    terrain_corridor_is_clear,
+)
+
+
+class RedBoundaryFollower(Node):
+    def __init__(self):
+        super().__init__('red_boundary_follower')
+        self._declare_parameters()
+        self.bridge = CvBridge()
+        self.lock = Lock()
+        self.latest_command = compute_metric_follow_command(None)
+        self.last_image_monotonic = None
+        self.consecutive_valid_frames = 0
+        self.camera_intrinsics = None
+        self.terrain_map = None
+        self.terrain_map_info = None
+        self.last_map_monotonic = None
+        self.robot_pose = None
+        self.last_pose_monotonic = None
+        self.last_state = None
+
+        output_topic = str(
+            self.get_parameter('output_cmd_vel_topic').value
+        )
+        self.command_publisher = self.create_publisher(Twist, output_topic, 10)
+        self.valid_publisher = self.create_publisher(
+            Bool, '/red_boundary/tracking_valid', 10
+        )
+        status_qos = QoSProfile(
+            depth=1,
+            reliability=ReliabilityPolicy.RELIABLE,
+            durability=DurabilityPolicy.TRANSIENT_LOCAL,
+        )
+        self.status_publisher = self.create_publisher(
+            String, '/red_boundary/status', status_qos
+        )
+        self.mask_publisher = self.create_publisher(
+            Image, '/red_boundary/mask', qos_profile_sensor_data
+        )
+        self.debug_publisher = self.create_publisher(
+            Image, '/red_boundary/debug_image', qos_profile_sensor_data
+        )
+        self.boundary_cloud_publisher = self.create_publisher(
+            PointCloud2, '/red_boundary/boundary_cloud', 2
+        )
+        self.create_subscription(
+            Image,
+            str(self.get_parameter('image_topic').value),
+            self._image_callback,
+            qos_profile_sensor_data,
+        )
+        self.create_subscription(
+            CameraInfo,
+            str(self.get_parameter('camera_info_topic').value),
+            self._camera_info_callback,
+            qos_profile_sensor_data,
+        )
+        map_qos = QoSProfile(
+            depth=1,
+            reliability=ReliabilityPolicy.RELIABLE,
+            durability=DurabilityPolicy.TRANSIENT_LOCAL,
+        )
+        self.create_subscription(
+            OccupancyGrid,
+            str(self.get_parameter('terrain_costmap_topic').value),
+            self._terrain_map_callback,
+            map_qos,
+        )
+        self.create_subscription(
+            Odometry,
+            str(self.get_parameter('odometry_topic').value),
+            self._odometry_callback,
+            20,
+        )
+        frequency = float(self.get_parameter('control_rate_hz').value)
+        self.create_timer(1.0 / max(frequency, 1.0), self._control_timer)
+        self.get_logger().info(
+            'Classical red-boundary follower ready: image=%s output=%s '
+            'motion_enabled=%s fail_closed=true'
+            % (
+                self.get_parameter('image_topic').value,
+                output_topic,
+                self.get_parameter('motion_enabled').value,
+            )
+        )
+
+    def _declare_parameters(self):
+        self.declare_parameter(
+            'image_topic', '/sentry_env_sense/camera_0/image'
+        )
+        self.declare_parameter(
+            'camera_info_topic', '/sentry_env_sense/camera_0/camera_info'
+        )
+        self.declare_parameter(
+            'output_cmd_vel_topic', '/navigation/dry_run/cmd_vel'
+        )
+        self.declare_parameter('terrain_costmap_topic', '/terrain_map/costmap')
+        self.declare_parameter('odometry_topic', '/terrain/odometry_3d')
+        self.declare_parameter('motion_enabled', False)
+        self.declare_parameter('use_terrain_guard', True)
+        self.declare_parameter('control_rate_hz', 20.0)
+        self.declare_parameter('image_timeout_s', 0.35)
+        self.declare_parameter('terrain_timeout_s', 1.0)
+        self.declare_parameter('required_consecutive_frames', 3)
+        self.declare_parameter('nominal_speed', 0.25)
+        self.declare_parameter('max_angular_speed', 0.8)
+        self.declare_parameter('lateral_gain', 0.65)
+        self.declare_parameter('heading_gain', 1.1)
+        self.declare_parameter('minimum_metric_confidence', 0.12)
+        self.declare_parameter('metric_lookahead_distance', 1.50)
+        self.declare_parameter('maximum_near_extrapolation', 2.00)
+        self.declare_parameter('minimum_observed_forward', 1.20)
+        self.declare_parameter('minimum_lane_width', 1.00)
+        self.declare_parameter('maximum_lane_width', 5.00)
+        self.declare_parameter('minimum_metric_span', 0.40)
+        self.declare_parameter('maximum_fit_residual', 0.12)
+        self.declare_parameter('footprint_front', 0.45)
+        self.declare_parameter('footprint_rear', 0.45)
+        self.declare_parameter('footprint_half_width', 0.36)
+        self.declare_parameter('boundary_safety_margin', 0.18)
+        self.declare_parameter('boundary_slow_clearance', 0.35)
+        self.declare_parameter('prediction_horizon', 0.80)
+        self.declare_parameter('terrain_stop_distance', 0.80)
+        self.declare_parameter('terrain_half_width', 0.42)
+        self.declare_parameter('terrain_maximum_cost', 70)
+        self.declare_parameter('hue_low_max', 12)
+        self.declare_parameter('hue_high_min', 165)
+        self.declare_parameter('saturation_min', 100)
+        self.declare_parameter('value_min', 70)
+        self.declare_parameter('morphology_kernel', 5)
+        self.declare_parameter('hough_threshold', 24)
+        self.declare_parameter('min_line_length_fraction', 0.08)
+        self.declare_parameter('max_line_gap_fraction', 0.05)
+        self.declare_parameter('min_vertical_span_fraction', 0.08)
+        self.declare_parameter('roi_top_fraction', 0.05)
+        self.declare_parameter('roi_bottom_fraction', 0.98)
+        self.declare_parameter('lookahead_fraction', 0.55)
+        self.declare_parameter('near_fraction', 0.88)
+        self.declare_parameter('cluster_distance_fraction', 0.12)
+        self.declare_parameter('min_lane_width_fraction', 0.16)
+        self.declare_parameter('publish_metric_boundaries', True)
+        self.declare_parameter('require_camera_info', True)
+        self.declare_parameter('camera_pose_verified', False)
+        self.declare_parameter('horizontal_fov_deg', 90.0)
+        self.declare_parameter('camera_x', 0.30)
+        self.declare_parameter('camera_y', 0.0)
+        self.declare_parameter('camera_height', 0.65)
+        self.declare_parameter('camera_roll_deg', 0.0)
+        self.declare_parameter('camera_pitch_down_deg', 0.0)
+        self.declare_parameter('camera_yaw_deg', 0.0)
+        self.declare_parameter('ribbon_height', 1.20)
+        self.declare_parameter('maximum_projection_distance', 12.0)
+        self.declare_parameter('base_frame', 'base_footprint')
+
+    def _detector_config(self):
+        values = {}
+        for name in RedBoundaryConfig.__dataclass_fields__:
+            values[name] = self.get_parameter(name).value
+        return RedBoundaryConfig(**values)
+
+    def _metric_follow_command(self, corridor):
+        return compute_metric_follow_command(
+            corridor,
+            nominal_speed=float(self.get_parameter('nominal_speed').value),
+            max_angular_speed=float(
+                self.get_parameter('max_angular_speed').value
+            ),
+            lateral_gain=float(self.get_parameter('lateral_gain').value),
+            heading_gain=float(self.get_parameter('heading_gain').value),
+            minimum_confidence=float(
+                self.get_parameter('minimum_metric_confidence').value
+            ),
+            footprint_front=float(
+                self.get_parameter('footprint_front').value
+            ),
+            footprint_rear=float(
+                self.get_parameter('footprint_rear').value
+            ),
+            footprint_half_width=float(
+                self.get_parameter('footprint_half_width').value
+            ),
+            boundary_safety_margin=float(
+                self.get_parameter('boundary_safety_margin').value
+            ),
+            boundary_slow_clearance=float(
+                self.get_parameter('boundary_slow_clearance').value
+            ),
+            prediction_horizon=float(
+                self.get_parameter('prediction_horizon').value
+            ),
+        )
+
+    def _camera_info_callback(self, message):
+        if len(message.k) == 9 and message.k[0] > 0 and message.k[4] > 0:
+            with self.lock:
+                self.camera_intrinsics = (
+                    float(message.k[0]),
+                    float(message.k[4]),
+                    float(message.k[2]),
+                    float(message.k[5]),
+                    int(message.width),
+                    int(message.height),
+                )
+
+    def _terrain_map_callback(self, message):
+        expected = int(message.info.width) * int(message.info.height)
+        if expected <= 0 or len(message.data) != expected:
+            return
+        costs = np.asarray(message.data, dtype=np.int16).reshape(
+            int(message.info.height), int(message.info.width)
+        )
+        with self.lock:
+            self.terrain_map = costs
+            self.terrain_map_info = message.info
+            self.last_map_monotonic = time.monotonic()
+
+    def _odometry_callback(self, message):
+        position = message.pose.pose.position
+        yaw = yaw_from_quaternion(message.pose.pose.orientation)
+        with self.lock:
+            self.robot_pose = (position.x, position.y, yaw)
+            self.last_pose_monotonic = time.monotonic()
+
+    def _image_callback(self, message):
+        try:
+            image = self.bridge.imgmsg_to_cv2(
+                message, desired_encoding='bgr8'
+            )
+            mask, observation = detect_red_boundaries(
+                image, self._detector_config()
+            )
+            command, boundary_points = self._build_metric_command(
+                observation, image.shape[1], image.shape[0]
+            )
+        except (
+            CvBridgeError, ValueError, TypeError, np.linalg.LinAlgError
+        ) as error:
+            self._set_image_failure('image_error')
+            self.get_logger().warning(
+                'Ignoring invalid camera frame: %s' % error,
+                throttle_duration_sec=5.0,
+            )
+            return
+
+        with self.lock:
+            self.last_image_monotonic = time.monotonic()
+            self.latest_command = command
+            if command.safe:
+                self.consecutive_valid_frames += 1
+            else:
+                self.consecutive_valid_frames = 0
+        self._publish_images(message, image, mask, observation, command.reason)
+        if boundary_points is not None:
+            self._publish_metric_boundaries(message, boundary_points)
+
+    def _set_image_failure(self, reason):
+        with self.lock:
+            self.last_image_monotonic = time.monotonic()
+            self.latest_command = compute_metric_follow_command(None)
+            self.consecutive_valid_frames = 0
+            self.latest_command = type(self.latest_command)(
+                0.0, 0.0, False, reason
+            )
+
+    def _publish_images(self, source, image, mask, observation, reason):
+        mask_message = self.bridge.cv2_to_imgmsg(mask, encoding='mono8')
+        mask_message.header = source.header
+        self.mask_publisher.publish(mask_message)
+        debug = image.copy()
+        if observation is not None:
+            for boundary, color in (
+                (observation.left, (0, 255, 255)),
+                (observation.right, (255, 255, 0)),
+            ):
+                start = (
+                    int(round(boundary.x_at(boundary.y_min))),
+                    int(round(boundary.y_min)),
+                )
+                end = (
+                    int(round(boundary.x_at(boundary.y_max))),
+                    int(round(boundary.y_max)),
+                )
+                cv2.line(debug, start, end, color, 3, cv2.LINE_AA)
+            y = int(round(observation.lookahead_y))
+            center = 0.5 * (
+                observation.left.x_at(y) + observation.right.x_at(y)
+            )
+            cv2.circle(debug, (int(round(center)), y), 7, (0, 255, 0), -1)
+        cv2.putText(
+            debug,
+            reason,
+            (12, 28),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.7,
+            (0, 255, 0)
+            if reason == 'tracking_metric_corridor' else (0, 0, 255),
+            2,
+            cv2.LINE_AA,
+        )
+        debug_message = self.bridge.cv2_to_imgmsg(debug, encoding='bgr8')
+        debug_message.header = source.header
+        self.debug_publisher.publish(debug_message)
+
+    def _intrinsics_for_image(self, width, height):
+        with self.lock:
+            intrinsics = self.camera_intrinsics
+        if intrinsics is not None:
+            fx, fy, cx, cy, calibration_width, calibration_height = intrinsics
+            if calibration_width > 0 and calibration_height > 0:
+                scale_x = float(width) / calibration_width
+                scale_y = float(height) / calibration_height
+                return (
+                    fx * scale_x,
+                    fy * scale_y,
+                    cx * scale_x,
+                    cy * scale_y,
+                ), True
+            return intrinsics[:4], True
+        horizontal_fov = math.radians(
+            float(self.get_parameter('horizontal_fov_deg').value)
+        )
+        focal = 0.5 * width / math.tan(0.5 * horizontal_fov)
+        return (focal, focal, 0.5 * width, 0.5 * height), False
+
+    def _project_boundary(self, boundary, intrinsics):
+        return project_pixels_to_ribbon_ground(
+            boundary.sample_pixels(48),
+            intrinsics,
+            (
+                self.get_parameter('camera_x').value,
+                self.get_parameter('camera_y').value,
+                self.get_parameter('camera_height').value,
+            ),
+            float(self.get_parameter('ribbon_height').value),
+            camera_roll=math.radians(
+                float(self.get_parameter('camera_roll_deg').value)
+            ),
+            camera_pitch_down=math.radians(
+                float(self.get_parameter('camera_pitch_down_deg').value)
+            ),
+            camera_yaw=math.radians(
+                float(self.get_parameter('camera_yaw_deg').value)
+            ),
+            maximum_forward_distance=float(
+                self.get_parameter('maximum_projection_distance').value
+            ),
+        )
+
+    def _build_metric_command(self, observation, image_width, image_height):
+        if observation is None:
+            return compute_metric_follow_command(None), None
+        intrinsics, calibrated = self._intrinsics_for_image(
+            image_width, image_height
+        )
+        left_points = self._project_boundary(observation.left, intrinsics)
+        right_points = self._project_boundary(observation.right, intrinsics)
+        boundary_points = (left_points, right_points)
+        corridor = build_ground_corridor(
+            left_points,
+            right_points,
+            observation.confidence,
+            lookahead_x=float(
+                self.get_parameter('metric_lookahead_distance').value
+            ),
+            maximum_near_extrapolation=float(
+                self.get_parameter('maximum_near_extrapolation').value
+            ),
+            minimum_observed_forward=float(
+                self.get_parameter('minimum_observed_forward').value
+            ),
+            minimum_lane_width=float(
+                self.get_parameter('minimum_lane_width').value
+            ),
+            maximum_lane_width=float(
+                self.get_parameter('maximum_lane_width').value
+            ),
+            minimum_longitudinal_span=float(
+                self.get_parameter('minimum_metric_span').value
+            ),
+            maximum_fit_residual=float(
+                self.get_parameter('maximum_fit_residual').value
+            ),
+        )
+        if self.get_parameter('require_camera_info').value and not calibrated:
+            return FollowCommand(
+                0.0, 0.0, False, 'camera_calibration_required'
+            ), boundary_points
+        if not self.get_parameter('camera_pose_verified').value:
+            return FollowCommand(
+                0.0, 0.0, False, 'camera_pose_unverified'
+            ), boundary_points
+        return self._metric_follow_command(corridor), boundary_points
+
+    def _publish_metric_boundaries(self, source, boundary_points):
+        if not self.get_parameter('publish_metric_boundaries').value:
+            return
+        left_points, right_points = boundary_points
+        points = np.vstack((left_points, right_points))
+        intensity = np.concatenate((
+            np.ones(left_points.shape[0], dtype=np.float32),
+            np.full(right_points.shape[0], 2.0, dtype=np.float32),
+        ))
+        header = Header(
+            stamp=source.header.stamp,
+            frame_id=str(self.get_parameter('base_frame').value),
+        )
+        self.boundary_cloud_publisher.publish(
+            make_xyzi_cloud(header, points, intensity)
+        )
+
+    def _terrain_guard_reason(self, now):
+        if not self.get_parameter('use_terrain_guard').value:
+            return None
+        with self.lock:
+            costs = self.terrain_map
+            info = self.terrain_map_info
+            map_time = self.last_map_monotonic
+            pose = self.robot_pose
+            pose_time = self.last_pose_monotonic
+        timeout = float(self.get_parameter('terrain_timeout_s').value)
+        if costs is None or info is None or pose is None:
+            return 'waiting_for_terrain_guard'
+        if (
+            map_time is None or pose_time is None
+            or now - map_time > timeout or now - pose_time > timeout
+        ):
+            return 'terrain_guard_stale'
+        clear = terrain_corridor_is_clear(
+            costs,
+            float(info.resolution),
+            float(info.origin.position.x),
+            float(info.origin.position.y),
+            pose[0],
+            pose[1],
+            pose[2],
+            float(self.get_parameter('terrain_stop_distance').value),
+            float(self.get_parameter('terrain_half_width').value),
+            int(self.get_parameter('terrain_maximum_cost').value),
+        )
+        return None if clear else 'terrain_ahead_blocked_or_unknown'
+
+    def _control_timer(self):
+        now = time.monotonic()
+        with self.lock:
+            command = self.latest_command
+            image_time = self.last_image_monotonic
+            valid_frames = self.consecutive_valid_frames
+        reason = command.reason
+        allowed = command.safe
+        if not self.get_parameter('motion_enabled').value:
+            allowed = False
+            reason = 'motion_disabled'
+        elif (
+            image_time is None
+            or now - image_time
+            > float(self.get_parameter('image_timeout_s').value)
+        ):
+            allowed = False
+            reason = 'camera_timeout'
+        elif not command.safe:
+            allowed = False
+            reason = command.reason
+        elif valid_frames < int(
+            self.get_parameter('required_consecutive_frames').value
+        ):
+            allowed = False
+            reason = 'confirming_boundaries'
+        if allowed and (
+            command.linear_x > 0.0 or abs(command.angular_z) > 0.0
+        ):
+            terrain_reason = self._terrain_guard_reason(now)
+            if terrain_reason is not None:
+                allowed = False
+                reason = terrain_reason
+
+        output = Twist()
+        if allowed:
+            output.linear.x = command.linear_x
+            output.angular.z = command.angular_z
+        self.command_publisher.publish(output)
+        self.valid_publisher.publish(Bool(data=allowed))
+        if reason != self.last_state:
+            self.last_state = reason
+            self.status_publisher.publish(String(data=reason))
+            self.get_logger().info('red boundary state: %s' % reason)
+
+    def stop(self):
+        if rclpy.ok():
+            self.command_publisher.publish(Twist())
+
+
+def main(args=None):
+    rclpy.init(args=args)
+    node = RedBoundaryFollower()
+    try:
+        rclpy.spin(node)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        node.stop()
+        node.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()

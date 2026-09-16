@@ -1,0 +1,72 @@
+red_boundary_follower:
+  ros__parameters:
+    image_topic: /sentry_env_sense/camera_0/image
+    camera_info_topic: /sentry_env_sense/camera_0/camera_info
+    output_cmd_vel_topic: /navigation/dry_run/cmd_vel
+    terrain_costmap_topic: /terrain_map/costmap
+    odometry_topic: /terrain/odometry_3d
+    motion_enabled: false
+    use_terrain_guard: true
+    control_rate_hz: 20.0
+    image_timeout_s: 0.35
+    terrain_timeout_s: 1.0
+    required_consecutive_frames: 3
+
+    nominal_speed: 0.25
+    max_angular_speed: 0.80
+    lateral_gain: 0.65
+    heading_gain: 1.10
+
+    # Metric boundary and inflated-body checks. Dimensions are metres.
+    minimum_metric_confidence: 0.12
+    metric_lookahead_distance: 1.50
+    maximum_near_extrapolation: 2.00
+    minimum_observed_forward: 1.20
+    minimum_lane_width: 1.00
+    maximum_lane_width: 5.00
+    minimum_metric_span: 0.40
+    maximum_fit_residual: 0.12
+    footprint_front: 0.45
+    footprint_rear: 0.45
+    footprint_half_width: 0.36
+    boundary_safety_margin: 0.18
+    boundary_slow_clearance: 0.35
+    prediction_horizon: 0.80
+
+    terrain_stop_distance: 0.80
+    terrain_half_width: 0.42
+    terrain_maximum_cost: 70
+
+    # OpenCV HSV hue is [0, 179]. Red wraps around both ends of that range.
+    hue_low_max: 12
+    hue_high_min: 165
+    saturation_min: 100
+    value_min: 70
+    morphology_kernel: 5
+    hough_threshold: 24
+    min_line_length_fraction: 0.08
+    max_line_gap_fraction: 0.05
+    min_vertical_span_fraction: 0.08
+    roi_top_fraction: 0.05
+    roi_bottom_fraction: 0.98
+    lookahead_fraction: 0.55
+    near_fraction: 0.88
+    cluster_distance_fraction: 0.12
+    min_lane_width_fraction: 0.16
+
+    # The elevated ribbon is projected to the road edge directly below it.
+    # Replace the fallback FOV and camera pose with measured calibration before
+    # using the metric boundary cloud as a planning constraint.
+    publish_metric_boundaries: true
+    require_camera_info: true
+    camera_pose_verified: false
+    horizontal_fov_deg: 90.0
+    camera_x: 0.30
+    camera_y: 0.0
+    camera_height: 0.65
+    camera_roll_deg: 0.0
+    camera_pitch_down_deg: 0.0
+    camera_yaw_deg: 0.0
+    ribbon_height: 1.20
+    maximum_projection_distance: 12.0
+    base_frame: base_footprint
