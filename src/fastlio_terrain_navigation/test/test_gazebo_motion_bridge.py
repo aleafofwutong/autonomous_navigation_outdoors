@@ -4,6 +4,7 @@ import os
 import numpy as np
 
 from fastlio_terrain_navigation.gazebo_motion_bridge import (
+    red_boundary_course_height,
     request_has_timed_out,
     terrain_pose,
 )
@@ -36,6 +37,23 @@ def test_terrain_pose_stays_level_on_flat_ground():
 
     assert math.isclose(z, 0.0)
     assert np.allclose(quaternion, (0.0, 0.0, 0.0, 1.0))
+
+
+def test_red_boundary_course_height_has_ramp_and_upper_platform():
+    assert math.isclose(red_boundary_course_height(6.0, 8.0), 0.0)
+    assert math.isclose(red_boundary_course_height(6.0, 11.0), 0.5)
+    assert math.isclose(red_boundary_course_height(6.0, 13.0), 1.0)
+    assert math.isclose(red_boundary_course_height(6.0, 18.0), 1.0)
+    assert math.isclose(red_boundary_course_height(2.0, 11.0), 0.0)
+
+    z, quaternion = terrain_pose(
+        6.0,
+        11.0,
+        math.pi / 2.0,
+        height_function=red_boundary_course_height,
+    )
+    assert math.isclose(z, 0.5)
+    assert not np.allclose(quaternion, (0.0, 0.0, 0.0, 1.0))
 
 
 def test_stale_gazebo_request_is_retried_after_wall_clock_timeout():

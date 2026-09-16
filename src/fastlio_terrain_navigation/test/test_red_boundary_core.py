@@ -14,8 +14,13 @@ from fastlio_terrain_navigation.red_boundary_core import (
     compute_follow_command,
     compute_metric_follow_command,
     detect_red_boundaries,
+    extract_metric_boundary_points,
+    project_base_points_to_pixels,
     project_pixels_to_ribbon_ground,
+    red_mask_bgr,
+    sample_unicycle_trajectory,
     terrain_corridor_is_clear,
+    transform_planar_ground_points,
 )
 
 
@@ -149,6 +154,71 @@ def test_known_ribbon_height_projects_to_ground_boundary():
     assert points[0, 2] == 0.0
 
 
+def test_base_point_projection_inverts_camera_ray_geometry():
+    intrinsics = (500.0, 510.0, 320.0, 240.0)
+    camera_position = (0.3, -0.1, 0.65)
+    camera_roll = math.radians(3.0)
+    camera_pitch = math.radians(-10.0)
+    camera_yaw = math.radians(7.0)
+    ribbon_points = np.array((
+        (3.0, 0.8, 1.2),
+        (5.0, -0.7, 1.2),
+    ))
+
+    pixels = project_base_points_to_pixels(
+        ribbon_points,
+        intrinsics,
+        camera_position,
+        camera_roll,
+        camera_pitch,
+        camera_yaw,
+    )
+    recovered = project_pixels_to_ribbon_ground(
+        pixels,
+        intrinsics,
+        camera_position,
+        ribbon_height=1.2,
+        camera_roll=camera_roll,
+        camera_pitch_down=camera_pitch,
+        camera_yaw=camera_yaw,
+    )
+
+    assert pixels.shape == (2, 2)
+    assert recovered.shape == (2, 3)
+    assert np.allclose(recovered[:, :2], ribbon_points[:, :2], atol=1e-5)
+
+
+def test_base_point_projection_rejects_points_behind_camera():
+    pixels = project_base_points_to_pixels(
+        np.array(((-1.0, 0.0, 0.0),)),
+        (500.0, 500.0, 320.0, 240.0),
+        (0.0, 0.0, 0.6),
+    )
+
+    assert pixels.shape == (0, 2)
+
+
+def test_unicycle_samples_match_straight_and_turning_motion():
+    straight = sample_unicycle_trajectory(0.5, 0.0, 2.0, 0.5)
+    turning = sample_unicycle_trajectory(0.5, 0.5, 1.0, 0.25)
+
+    assert np.allclose(straight[-1], (1.0, 0.0, 0.0))
+    assert np.allclose(
+        turning[-1],
+        (math.sin(0.5), 1.0 - math.cos(0.5), 0.5),
+    )
+
+
+def test_planar_ground_point_transform_round_trip():
+    local = np.array(((1.2, -0.7, 0.0), (-0.4, 0.9, 0.0)))
+    pose = (3.0, -2.0, math.radians(35.0))
+
+    world = transform_planar_ground_points(local, pose)
+    recovered = transform_planar_ground_points(world, pose, inverse=True)
+
+    assert np.allclose(recovered, local, atol=1e-6)
+
+
 def test_terrain_guard_rejects_unknown_and_lethal_cells():
     costs = np.zeros((30, 30), dtype=np.int16)
     arguments = (costs, 0.1, -1.5, -1.5, 0.0, 0.0, 0.0, 0.8, 0.4)
@@ -228,6 +298,47 @@ def test_predictive_sweep_rejects_command_that_would_cross_boundary():
     )
 
 
+def test_metric_controller_recovers_inward_when_curve_turn_is_unsafe():
+    corridor = GroundCorridor(
+        left=GroundBoundary(
+            -0.2658, 0.6343, 0.1368, 2.1021, 0.0289, 0.1991
+        ),
+        right=GroundBoundary(
+            -0.2658, -1.3022, 0.1368, 2.1021, 0.0289, 0.1991
+        ),
+        lookahead_x=1.5,
+        center_offset=-0.0500,
+        heading_error=0.3200,
+        minimum_width=1.9365,
+        confidence=0.78,
+        center_curvature=0.3405,
+    )
+
+    command = compute_metric_follow_command(
+        corridor,
+        nominal_speed=0.30,
+        lateral_gain=0.45,
+        heading_gain=0.55,
+        curvature_gain=0.70,
+        boundary_safety_margin=0.18,
+    )
+
+    assert command.safe
+    assert command.reason == 'metric_corridor_recovery'
+    assert command.linear_x > 0.0
+    assert command.angular_z < 0.0
+    assert command_stays_inside_corridor(
+        corridor,
+        command.linear_x,
+        command.angular_z,
+        0.45,
+        0.45,
+        0.36,
+        0.18,
+        0.80,
+    )
+
+
 def test_metric_corridor_rejects_swapped_boundaries():
     forward = np.linspace(0.5, 4.0, 20)
     physical_left = np.column_stack((
@@ -240,3 +351,155 @@ def test_metric_corridor_rejects_swapped_boundaries():
     assert build_ground_corridor(
         physical_right, physical_left, image_confidence=0.9
     ) is None
+
+
+def test_inverse_perspective_histogram_follows_curved_ribbons():
+    image = np.zeros((480, 640, 3), dtype=np.uint8)
+    fx = fy = 500.0
+    cx, cy = 320.0, 240.0
+    camera_height = 0.80
+    for radius in (3.0, 5.0):
+        pixels = []
+        for angle in np.linspace(-math.pi / 2.0, -0.15, 120):
+            forward = 1.3 + radius * math.cos(angle)
+            lateral = 4.0 + radius * math.sin(angle)
+            pixels.append((
+                int(round(cx - fx * lateral / forward)),
+                int(round(
+                    cy - fy * (1.20 - camera_height) / forward
+                )),
+            ))
+        cv2.polylines(
+            image,
+            [np.asarray(pixels, dtype=np.int32)],
+            False,
+            (0, 0, 255),
+            7,
+        )
+    mask = red_mask_bgr(image, RedBoundaryConfig())
+    left_points, right_points = extract_metric_boundary_points(
+        mask,
+        (fx, fy, cx, cy),
+        (0.0, 0.0, camera_height),
+        1.20,
+        maximum_forward_distance=8.0,
+    )
+    corridor = build_ground_corridor(
+        left_points,
+        right_points,
+        image_confidence=1.0,
+        maximum_near_extrapolation=2.0,
+        maximum_fit_residual=0.20,
+        polynomial_order=2,
+    )
+
+    assert left_points.shape[0] >= 10
+    assert right_points.shape[0] >= 10
+    assert corridor is not None
+    assert corridor.left.curvature > 0.0
+    assert corridor.right.curvature > 0.0
+    command = compute_metric_follow_command(corridor)
+    assert command.safe
+    assert command.linear_x > 0.0
+    assert command.angular_z > 0.0
+
+
+def test_fixed_lane_width_recovers_depth_for_ribbons_rising_up_ramp():
+    image = np.zeros((480, 640, 3), dtype=np.uint8)
+    fx = fy = 500.0
+    cx, cy = 320.0, 240.0
+    camera_height = 0.80
+    forward_samples = np.linspace(2.0, 5.0, 100)
+    for lateral in (1.0, -1.0):
+        pixels = []
+        for forward in forward_samples:
+            ribbon_height = 1.20 + 0.25 * (forward - 1.0)
+            pixels.append((
+                int(round(cx - fx * lateral / forward)),
+                int(round(
+                    cy - fy * (ribbon_height - camera_height) / forward
+                )),
+            ))
+        cv2.polylines(
+            image,
+            [np.asarray(pixels, dtype=np.int32)],
+            False,
+            (0, 0, 255),
+            7,
+        )
+
+    mask = red_mask_bgr(image, RedBoundaryConfig())
+    left_points, right_points = extract_metric_boundary_points(
+        mask,
+        (fx, fy, cx, cy),
+        (0.0, 0.0, camera_height),
+        1.20,
+        maximum_forward_distance=8.0,
+        longitudinal_bin_size=0.05,
+        expected_lane_width=2.0,
+    )
+
+    assert left_points.shape[0] >= 3
+    assert left_points.shape == right_points.shape
+    assert np.allclose(
+        left_points[:, 1] - right_points[:, 1], 2.0, atol=0.03
+    )
+    assert np.max(left_points[:, 0]) > 2.5
+    corridor = build_ground_corridor(
+        left_points,
+        right_points,
+        image_confidence=1.0,
+        maximum_near_extrapolation=2.5,
+        polynomial_order=1,
+    )
+    assert corridor is not None
+    assert compute_metric_follow_command(corridor).safe
+
+
+def test_sparse_paired_curve_uses_shared_centerline_for_safe_extrapolation():
+    left = np.array((
+        (0.9822, 0.7068, 0.0),
+        (1.0711, 0.7213, 0.0),
+        (1.3052, 0.7137, 0.0),
+        (1.4893, 0.7448, 0.0),
+        (1.6855, 0.7858, 0.0),
+        (1.8845, 0.8283, 0.0),
+        (2.0562, 0.8638, 0.0),
+    ))
+    right = np.array((
+        (1.3052, -1.2509, 0.0),
+        (1.4893, -1.2563, 0.0),
+        (1.6855, -1.2137, 0.0),
+        (1.8845, -1.1658, 0.0),
+        (2.0562, -1.1234, 0.0),
+        (2.2782, -1.0797, 0.0),
+        (2.4508, -1.0531, 0.0),
+    ))
+
+    corridor = build_ground_corridor(
+        left,
+        right,
+        image_confidence=1.0,
+        maximum_near_extrapolation=2.0,
+        polynomial_order=2,
+    )
+
+    assert corridor is not None
+    assert corridor.left.x_min < 1.0
+    assert corridor.right.x_max > 2.4
+    assert math.isclose(
+        corridor.left.intercept - corridor.right.intercept,
+        1.96,
+        abs_tol=0.05,
+    )
+    command = compute_metric_follow_command(
+        corridor,
+        nominal_speed=0.30,
+        lateral_gain=0.45,
+        heading_gain=0.55,
+        curvature_gain=0.70,
+        boundary_safety_margin=0.18,
+    )
+    assert command.safe
+    assert command.linear_x > 0.0
+    assert abs(command.angular_z) < 0.20

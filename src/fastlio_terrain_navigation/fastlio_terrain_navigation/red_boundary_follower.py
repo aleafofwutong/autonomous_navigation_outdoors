@@ -10,6 +10,7 @@ from geometry_msgs.msg import Twist
 from nav_msgs.msg import OccupancyGrid, Odometry
 import numpy as np
 import rclpy
+from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.qos import (
     DurabilityPolicy,
@@ -28,8 +29,12 @@ from .red_boundary_core import (
     build_ground_corridor,
     compute_metric_follow_command,
     detect_red_boundaries,
+    extract_metric_boundary_points,
+    project_base_points_to_pixels,
     project_pixels_to_ribbon_ground,
+    sample_unicycle_trajectory,
     terrain_corridor_is_clear,
+    transform_planar_ground_points,
 )
 
 
@@ -48,6 +53,8 @@ class RedBoundaryFollower(Node):
         self.last_map_monotonic = None
         self.robot_pose = None
         self.last_pose_monotonic = None
+        self.metric_boundary_history = []
+        self.metric_history_last_pose = None
         self.last_state = None
 
         output_topic = str(
@@ -70,6 +77,9 @@ class RedBoundaryFollower(Node):
         )
         self.debug_publisher = self.create_publisher(
             Image, '/red_boundary/debug_image', qos_profile_sensor_data
+        )
+        self.annotated_publisher = self.create_publisher(
+            Image, '/red_boundary/annotated_image', qos_profile_sensor_data
         )
         self.boundary_cloud_publisher = self.create_publisher(
             PointCloud2, '/red_boundary/boundary_cloud', 2
@@ -137,6 +147,7 @@ class RedBoundaryFollower(Node):
         self.declare_parameter('max_angular_speed', 0.8)
         self.declare_parameter('lateral_gain', 0.65)
         self.declare_parameter('heading_gain', 1.1)
+        self.declare_parameter('curvature_gain', 0.8)
         self.declare_parameter('minimum_metric_confidence', 0.12)
         self.declare_parameter('metric_lookahead_distance', 1.50)
         self.declare_parameter('maximum_near_extrapolation', 2.00)
@@ -145,6 +156,17 @@ class RedBoundaryFollower(Node):
         self.declare_parameter('maximum_lane_width', 5.00)
         self.declare_parameter('minimum_metric_span', 0.40)
         self.declare_parameter('maximum_fit_residual', 0.12)
+        self.declare_parameter('metric_bin_size', 0.20)
+        self.declare_parameter('minimum_metric_lateral_separation', 0.55)
+        self.declare_parameter('minimum_metric_cluster_pixels', 2)
+        self.declare_parameter('metric_polynomial_order', 2)
+        self.declare_parameter('expected_lane_width', 0.0)
+        self.declare_parameter('metric_history_duration_s', 20.0)
+        self.declare_parameter('metric_history_rear_distance', 1.0)
+        self.declare_parameter('metric_history_forward_distance', 3.0)
+        self.declare_parameter('metric_history_pose_timeout_s', 0.50)
+        self.declare_parameter('metric_history_max_pose_jump', 0.50)
+        self.declare_parameter('metric_history_max_yaw_jump_deg', 25.0)
         self.declare_parameter('footprint_front', 0.45)
         self.declare_parameter('footprint_rear', 0.45)
         self.declare_parameter('footprint_half_width', 0.36)
@@ -198,6 +220,9 @@ class RedBoundaryFollower(Node):
             ),
             lateral_gain=float(self.get_parameter('lateral_gain').value),
             heading_gain=float(self.get_parameter('heading_gain').value),
+            curvature_gain=float(
+                self.get_parameter('curvature_gain').value
+            ),
             minimum_confidence=float(
                 self.get_parameter('minimum_metric_confidence').value
             ),
@@ -260,8 +285,10 @@ class RedBoundaryFollower(Node):
             mask, observation = detect_red_boundaries(
                 image, self._detector_config()
             )
-            command, boundary_points = self._build_metric_command(
-                observation, image.shape[1], image.shape[0]
+            command, boundary_points, corridor, intrinsics = (
+                self._build_metric_command(
+                    observation, mask, image.shape[1], image.shape[0]
+                )
             )
         except (
             CvBridgeError, ValueError, TypeError, np.linalg.LinAlgError
@@ -280,7 +307,15 @@ class RedBoundaryFollower(Node):
                 self.consecutive_valid_frames += 1
             else:
                 self.consecutive_valid_frames = 0
-        self._publish_images(message, image, mask, observation, command.reason)
+        self._publish_images(
+            message,
+            image,
+            mask,
+            observation,
+            command,
+            corridor,
+            intrinsics,
+        )
         if boundary_points is not None:
             self._publish_metric_boundaries(message, boundary_points)
 
@@ -293,11 +328,177 @@ class RedBoundaryFollower(Node):
                 0.0, 0.0, False, reason
             )
 
-    def _publish_images(self, source, image, mask, observation, reason):
+    @staticmethod
+    def _draw_projected_polyline(image, pixels, color, thickness):
+        if pixels.shape[0] < 2:
+            return
+        height, width = image.shape[:2]
+        visible = (
+            (pixels[:, 0] >= -width)
+            & (pixels[:, 0] <= 2 * width)
+            & (pixels[:, 1] >= -height)
+            & (pixels[:, 1] <= 2 * height)
+        )
+        pixels = pixels[visible]
+        if pixels.shape[0] < 2:
+            return
+        polyline = np.rint(pixels).astype(np.int32).reshape(-1, 1, 2)
+        cv2.polylines(image, [polyline], False, color, thickness, cv2.LINE_AA)
+
+    def _project_ground_points(self, points, intrinsics):
+        return project_base_points_to_pixels(
+            points,
+            intrinsics,
+            (
+                self.get_parameter('camera_x').value,
+                self.get_parameter('camera_y').value,
+                self.get_parameter('camera_height').value,
+            ),
+            camera_roll=math.radians(
+                float(self.get_parameter('camera_roll_deg').value)
+            ),
+            camera_pitch_down=math.radians(
+                float(self.get_parameter('camera_pitch_down_deg').value)
+            ),
+            camera_yaw=math.radians(
+                float(self.get_parameter('camera_yaw_deg').value)
+            ),
+        )
+
+    def _draw_metric_paths(self, debug, corridor, command, intrinsics):
+        if corridor is None:
+            return
+        camera_x = float(self.get_parameter('camera_x').value)
+        start_x = max(
+            camera_x + 0.08,
+            corridor.left.x_min,
+            corridor.right.x_min,
+        )
+        end_x = min(
+            float(self.get_parameter('maximum_projection_distance').value),
+            max(
+                corridor.lookahead_x,
+                min(corridor.left.x_max, corridor.right.x_max),
+            ),
+        )
+        if end_x <= start_x:
+            return
+        forward = np.linspace(start_x, end_x, 64)
+        centerline = np.column_stack((
+            forward,
+            0.5 * np.asarray([
+                corridor.left.y_at(x) + corridor.right.y_at(x)
+                for x in forward
+            ]),
+            np.zeros(forward.shape),
+        ))
+        center_pixels = self._project_ground_points(centerline, intrinsics)
+        self._draw_projected_polyline(
+            debug, center_pixels, (0, 255, 0), 4
+        )
+
+        if command.linear_x <= 1e-4:
+            return
+        display_distance = min(max(end_x, corridor.lookahead_x), 3.0)
+        display_horizon = max(
+            float(self.get_parameter('prediction_horizon').value),
+            (camera_x + display_distance) / command.linear_x,
+        )
+        if abs(command.angular_z) > 1e-3:
+            display_horizon = min(
+                display_horizon, 1.2 / abs(command.angular_z)
+            )
+        trajectory = sample_unicycle_trajectory(
+            command.linear_x,
+            command.angular_z,
+            display_horizon,
+            prediction_step=max(0.05, display_horizon / 80.0),
+        )
+        ground_trajectory = np.column_stack((
+            trajectory[:, 0],
+            trajectory[:, 1],
+            np.zeros(trajectory.shape[0]),
+        ))
+        command_pixels = self._project_ground_points(
+            ground_trajectory, intrinsics
+        )
+        self._draw_projected_polyline(
+            debug, command_pixels, (255, 0, 255), 3
+        )
+
+    @staticmethod
+    def _draw_legend(debug):
+        entries = (
+            ('red segmentation', (0, 0, 255)),
+            ('ribbon pixel edge', (255, 255, 255)),
+            ('left/right detection', (0, 255, 255)),
+            ('metric center path', (0, 255, 0)),
+            ('command arc (held)', (255, 0, 255)),
+        )
+        height = 24 + 20 * len(entries)
+        width = 217
+        left = max(8, (debug.shape[1] - width) // 2)
+        overlay = debug.copy()
+        cv2.rectangle(
+            overlay,
+            (left, 66),
+            (left + width, 66 + height),
+            (0, 0, 0),
+            -1,
+        )
+        cv2.addWeighted(overlay, 0.62, debug, 0.38, 0.0, debug)
+        for index, (label, color) in enumerate(entries):
+            y = 86 + 20 * index
+            cv2.line(
+                debug,
+                (left + 10, y - 4),
+                (left + 32, y - 4),
+                color,
+                4,
+                cv2.LINE_AA,
+            )
+            cv2.putText(
+                debug,
+                label,
+                (left + 40, y),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.42,
+                (255, 255, 255),
+                1,
+                cv2.LINE_AA,
+            )
+
+    def _publish_images(
+        self,
+        source,
+        image,
+        mask,
+        observation,
+        command,
+        corridor,
+        intrinsics,
+    ):
         mask_message = self.bridge.cv2_to_imgmsg(mask, encoding='mono8')
         mask_message.header = source.header
         self.mask_publisher.publish(mask_message)
         debug = image.copy()
+        selected = mask > 0
+        if np.any(selected):
+            red = np.zeros_like(debug)
+            red[:, :, 2] = 255
+            debug[selected] = cv2.addWeighted(
+                debug, 0.45, red, 0.55, 0.0
+            )[selected]
+            contours, _ = cv2.findContours(
+                mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE
+            )
+            contours = [
+                contour for contour in contours
+                if cv2.contourArea(contour) >= 12.0
+            ]
+            cv2.drawContours(
+                debug, contours, -1, (255, 255, 255), 2, cv2.LINE_AA
+            )
         if observation is not None:
             for boundary, color in (
                 (observation.left, (0, 255, 255)),
@@ -317,20 +518,43 @@ class RedBoundaryFollower(Node):
                 observation.left.x_at(y) + observation.right.x_at(y)
             )
             cv2.circle(debug, (int(round(center)), y), 7, (0, 255, 0), -1)
+        self._draw_metric_paths(debug, corridor, command, intrinsics)
+        reason = command.reason
+        stamp = source.header.stamp
+        stamp_text = '%d.%09d' % (stamp.sec, stamp.nanosec)
+        frame_text = source.header.frame_id or '<unset>'
+        overlay = debug.copy()
+        cv2.rectangle(overlay, (0, 0), (debug.shape[1], 62), (0, 0, 0), -1)
+        cv2.addWeighted(overlay, 0.62, debug, 0.38, 0.0, debug)
         cv2.putText(
             debug,
-            reason,
-            (12, 28),
+            '%s  vision cmd: v=%.3f m/s  w=%+.3f rad/s'
+            % (reason, command.linear_x, command.angular_z),
+            (12, 24),
             cv2.FONT_HERSHEY_SIMPLEX,
-            0.7,
+            0.55,
             (0, 255, 0)
-            if reason == 'tracking_metric_corridor' else (0, 0, 255),
+            if reason in (
+                'tracking_metric_corridor', 'metric_corridor_recovery'
+            ) else (0, 0, 255),
             2,
             cv2.LINE_AA,
         )
+        cv2.putText(
+            debug,
+            'camera stamp=%s  frame=%s' % (stamp_text, frame_text),
+            (12, 50),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.48,
+            (255, 255, 255),
+            1,
+            cv2.LINE_AA,
+        )
+        self._draw_legend(debug)
         debug_message = self.bridge.cv2_to_imgmsg(debug, encoding='bgr8')
         debug_message.header = source.header
         self.debug_publisher.publish(debug_message)
+        self.annotated_publisher.publish(debug_message)
 
     def _intrinsics_for_image(self, width, height):
         with self.lock:
@@ -377,19 +601,95 @@ class RedBoundaryFollower(Node):
             ),
         )
 
-    def _build_metric_command(self, observation, image_width, image_height):
-        if observation is None:
-            return compute_metric_follow_command(None), None
+    def _build_metric_command(
+        self, observation, mask, image_width, image_height
+    ):
         intrinsics, calibrated = self._intrinsics_for_image(
             image_width, image_height
         )
-        left_points = self._project_boundary(observation.left, intrinsics)
-        right_points = self._project_boundary(observation.right, intrinsics)
+        left_points, right_points = extract_metric_boundary_points(
+            mask,
+            intrinsics,
+            (
+                self.get_parameter('camera_x').value,
+                self.get_parameter('camera_y').value,
+                self.get_parameter('camera_height').value,
+            ),
+            float(self.get_parameter('ribbon_height').value),
+            camera_roll=math.radians(
+                float(self.get_parameter('camera_roll_deg').value)
+            ),
+            camera_pitch_down=math.radians(
+                float(self.get_parameter('camera_pitch_down_deg').value)
+            ),
+            camera_yaw=math.radians(
+                float(self.get_parameter('camera_yaw_deg').value)
+            ),
+            maximum_forward_distance=float(
+                self.get_parameter('maximum_projection_distance').value
+            ),
+            longitudinal_bin_size=float(
+                self.get_parameter('metric_bin_size').value
+            ),
+            minimum_lateral_separation=float(
+                self.get_parameter(
+                    'minimum_metric_lateral_separation'
+                ).value
+            ),
+            minimum_cluster_pixels=int(
+                self.get_parameter('minimum_metric_cluster_pixels').value
+            ),
+            expected_lane_width=float(
+                self.get_parameter('expected_lane_width').value
+            ),
+        )
+        polynomial_order = int(
+            self.get_parameter('metric_polynomial_order').value
+        )
+        expected_lane_width = float(
+            self.get_parameter('expected_lane_width').value
+        )
+        minimum_metric_points = 3 if expected_lane_width > 0.0 else 4
+        if (
+            (
+                left_points.shape[0] < minimum_metric_points
+                or right_points.shape[0] < minimum_metric_points
+            )
+            and observation is not None
+        ):
+            left_points = self._project_boundary(
+                observation.left, intrinsics
+            )
+            right_points = self._project_boundary(
+                observation.right, intrinsics
+            )
+            polynomial_order = 1
+        elif min(left_points.shape[0], right_points.shape[0]) < 4:
+            polynomial_order = 1
+        left_points, right_points = self._metric_points_with_history(
+            left_points, right_points
+        )
         boundary_points = (left_points, right_points)
+        support_confidence = min(
+            1.0,
+            min(left_points.shape[0], right_points.shape[0])
+            * float(self.get_parameter('metric_bin_size').value)
+            / max(
+                float(
+                    self.get_parameter('minimum_observed_forward').value
+                ),
+                1e-6,
+            ),
+        )
+        image_confidence = (
+            observation.confidence
+            if observation is not None else support_confidence
+        )
+        image_confidence = max(image_confidence, 0.5 * support_confidence)
         corridor = build_ground_corridor(
             left_points,
             right_points,
-            observation.confidence,
+            image_confidence,
             lookahead_x=float(
                 self.get_parameter('metric_lookahead_distance').value
             ),
@@ -411,16 +711,129 @@ class RedBoundaryFollower(Node):
             maximum_fit_residual=float(
                 self.get_parameter('maximum_fit_residual').value
             ),
+            polynomial_order=polynomial_order,
         )
         if self.get_parameter('require_camera_info').value and not calibrated:
             return FollowCommand(
                 0.0, 0.0, False, 'camera_calibration_required'
-            ), boundary_points
+            ), boundary_points, corridor, intrinsics
         if not self.get_parameter('camera_pose_verified').value:
             return FollowCommand(
                 0.0, 0.0, False, 'camera_pose_unverified'
-            ), boundary_points
-        return self._metric_follow_command(corridor), boundary_points
+            ), boundary_points, corridor, intrinsics
+        return (
+            self._metric_follow_command(corridor),
+            boundary_points,
+            corridor,
+            intrinsics,
+        )
+
+    @staticmethod
+    def _compress_metric_track(points, bin_size):
+        points = np.asarray(points, dtype=np.float32).reshape(-1, 3)
+        if points.shape[0] == 0:
+            return points
+        bins = np.floor(points[:, 0] / max(bin_size, 1e-3)).astype(
+            np.int64
+        )
+        compressed = []
+        for bin_id in np.unique(bins):
+            samples = points[bins == bin_id]
+            compressed.append((
+                float(np.median(samples[:, 0])),
+                float(np.median(samples[:, 1])),
+                0.0,
+            ))
+        return np.ascontiguousarray(compressed, dtype=np.float32)
+
+    def _metric_points_with_history(self, left_points, right_points):
+        """Add odometry-aligned observations behind the forward camera."""
+        expected_lane_width = float(
+            self.get_parameter('expected_lane_width').value
+        )
+        minimum_samples = 3 if expected_lane_width > 0.0 else 4
+        if (
+            left_points.shape[0] < minimum_samples
+            or right_points.shape[0] < minimum_samples
+        ):
+            return left_points, right_points
+        now = time.monotonic()
+        with self.lock:
+            pose = self.robot_pose
+            pose_time = self.last_pose_monotonic
+            history = list(self.metric_boundary_history)
+            last_pose = self.metric_history_last_pose
+        pose_timeout = float(
+            self.get_parameter('metric_history_pose_timeout_s').value
+        )
+        if (
+            pose is None or pose_time is None
+            or now - pose_time > pose_timeout
+        ):
+            with self.lock:
+                self.metric_boundary_history = []
+                self.metric_history_last_pose = None
+            return left_points, right_points
+
+        if last_pose is not None:
+            translation = math.hypot(
+                pose[0] - last_pose[0], pose[1] - last_pose[1]
+            )
+            yaw_delta = abs(math.atan2(
+                math.sin(pose[2] - last_pose[2]),
+                math.cos(pose[2] - last_pose[2]),
+            ))
+            if (
+                translation > float(
+                    self.get_parameter('metric_history_max_pose_jump').value
+                )
+                or yaw_delta > math.radians(float(
+                    self.get_parameter(
+                        'metric_history_max_yaw_jump_deg'
+                    ).value
+                ))
+            ):
+                history = []
+
+        history.append((
+            now,
+            transform_planar_ground_points(left_points, pose),
+            transform_planar_ground_points(right_points, pose),
+        ))
+        duration = float(
+            self.get_parameter('metric_history_duration_s').value
+        )
+        history = [
+            item for item in history if now - item[0] <= duration
+        ]
+        with self.lock:
+            self.metric_boundary_history = history
+            self.metric_history_last_pose = pose
+
+        minimum_x = -float(
+            self.get_parameter('metric_history_rear_distance').value
+        )
+        maximum_x = float(
+            self.get_parameter('metric_history_forward_distance').value
+        )
+
+        def local_history(index):
+            tracks = [
+                transform_planar_ground_points(item[index], pose, inverse=True)
+                for item in history
+            ]
+            points = np.vstack(tracks)
+            keep = (
+                (points[:, 0] >= minimum_x)
+                & (points[:, 0] <= maximum_x)
+            )
+            points = points[keep]
+            return self._compress_metric_track(
+                points,
+                0.5 * float(self.get_parameter('metric_bin_size').value),
+            )
+
+        return local_history(1), local_history(2)
 
     def _publish_metric_boundaries(self, source, boundary_points):
         if not self.get_parameter('publish_metric_boundaries').value:
@@ -525,8 +938,11 @@ def main(args=None):
     node = RedBoundaryFollower()
     try:
         rclpy.spin(node)
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, ExternalShutdownException):
         pass
+    except Exception:
+        if rclpy.ok():
+            raise
     finally:
         node.stop()
         node.destroy_node()

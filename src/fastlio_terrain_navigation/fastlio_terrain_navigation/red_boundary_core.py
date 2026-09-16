@@ -79,9 +79,24 @@ class GroundBoundary:
     x_min: float
     x_max: float
     residual: float
+    curvature: float = 0.0
 
     def y_at(self, x: float) -> float:
-        return self.slope * float(x) + self.intercept
+        x = float(x)
+        fitted_x = float(np.clip(x, self.x_min, self.x_max))
+        fitted_y = (
+            self.curvature * fitted_x * fitted_x
+            + self.slope * fitted_x
+            + self.intercept
+        )
+        if x == fitted_x:
+            return fitted_y
+        tangent = 2.0 * self.curvature * fitted_x + self.slope
+        return fitted_y + tangent * (x - fitted_x)
+
+    def slope_at(self, x: float) -> float:
+        fitted_x = float(np.clip(float(x), self.x_min, self.x_max))
+        return 2.0 * self.curvature * fitted_x + self.slope
 
 
 @dataclass(frozen=True)
@@ -93,6 +108,7 @@ class GroundCorridor:
     heading_error: float
     minimum_width: float
     confidence: float
+    center_curvature: float = 0.0
 
 
 def _odd_kernel_size(value: int) -> int:
@@ -360,6 +376,70 @@ def compute_follow_command(
     )
 
 
+def _camera_rotation(
+    camera_roll: float,
+    camera_pitch_down: float,
+    camera_yaw: float,
+) -> np.ndarray:
+    """Return the optical-FLU to base-FLU camera rotation."""
+    def rotation_x(angle):
+        c, s = math.cos(angle), math.sin(angle)
+        return np.array(((1, 0, 0), (0, c, -s), (0, s, c)))
+
+    def rotation_y(angle):
+        c, s = math.cos(angle), math.sin(angle)
+        return np.array(((c, 0, s), (0, 1, 0), (-s, 0, c)))
+
+    def rotation_z(angle):
+        c, s = math.cos(angle), math.sin(angle)
+        return np.array(((c, -s, 0), (s, c, 0), (0, 0, 1)))
+
+    return (
+        rotation_z(camera_yaw)
+        @ rotation_y(camera_pitch_down)
+        @ rotation_x(camera_roll)
+    )
+
+
+def project_base_points_to_pixels(
+    points: np.ndarray,
+    intrinsics: Sequence[float],
+    camera_position: Sequence[float],
+    camera_roll: float = 0.0,
+    camera_pitch_down: float = 0.0,
+    camera_yaw: float = 0.0,
+    minimum_camera_depth: float = 1e-4,
+) -> np.ndarray:
+    """Project base-FLU points into pixels.
+
+    Points behind the camera are dropped from the returned array.
+    """
+    points = np.asarray(points, dtype=np.float64)
+    if points.ndim != 2 or points.shape[1] < 3:
+        raise ValueError('expected base points with shape Nx3')
+    fx, fy, cx, cy = (float(value) for value in intrinsics)
+    if fx <= 0.0 or fy <= 0.0:
+        raise ValueError('camera focal lengths must be positive')
+    camera_position = np.asarray(camera_position, dtype=np.float64).reshape(3)
+    rotation = _camera_rotation(
+        camera_roll, camera_pitch_down, camera_yaw
+    )
+    base_vectors = points[:, :3] - camera_position
+    optical = base_vectors @ rotation
+    valid = (
+        np.isfinite(optical).all(axis=1)
+        & (optical[:, 0] > max(float(minimum_camera_depth), 0.0))
+    )
+    optical = optical[valid]
+    if optical.shape[0] == 0:
+        return np.empty((0, 2), dtype=np.float32)
+    pixels = np.column_stack((
+        cx - fx * optical[:, 1] / optical[:, 0],
+        cy - fy * optical[:, 2] / optical[:, 0],
+    ))
+    return np.ascontiguousarray(pixels, dtype=np.float32)
+
+
 def project_pixels_to_ribbon_ground(
     pixels: np.ndarray,
     intrinsics: Sequence[float],
@@ -387,22 +467,8 @@ def project_pixels_to_ribbon_ground(
         -(pixels[:, 1] - cy) / fy,
     ))
 
-    def rotation_x(angle):
-        c, s = math.cos(angle), math.sin(angle)
-        return np.array(((1, 0, 0), (0, c, -s), (0, s, c)))
-
-    def rotation_y(angle):
-        c, s = math.cos(angle), math.sin(angle)
-        return np.array(((c, 0, s), (0, 1, 0), (-s, 0, c)))
-
-    def rotation_z(angle):
-        c, s = math.cos(angle), math.sin(angle)
-        return np.array(((c, -s, 0), (s, c, 0), (0, 0, 1)))
-
-    rotation = (
-        rotation_z(camera_yaw)
-        @ rotation_y(camera_pitch_down)
-        @ rotation_x(camera_roll)
+    rotation = _camera_rotation(
+        camera_roll, camera_pitch_down, camera_yaw
     )
     rays = optical @ rotation.T
     delta_height = float(ribbon_height) - camera_position[2]
@@ -421,17 +487,192 @@ def project_pixels_to_ribbon_ground(
     return np.ascontiguousarray(result, dtype=np.float32)
 
 
+def transform_planar_ground_points(
+    points: np.ndarray,
+    pose: Sequence[float],
+    inverse: bool = False,
+) -> np.ndarray:
+    """Transform XYZ ground points between a planar body and world frame."""
+    points = np.asarray(points, dtype=np.float64)
+    if points.ndim != 2 or points.shape[1] < 3:
+        raise ValueError('expected ground points with shape Nx3')
+    pose_x, pose_y, pose_yaw = (float(value) for value in pose)
+    cosine = math.cos(pose_yaw)
+    sine = math.sin(pose_yaw)
+    result = np.array(points[:, :3], copy=True)
+    if inverse:
+        shifted_x = points[:, 0] - pose_x
+        shifted_y = points[:, 1] - pose_y
+        result[:, 0] = cosine * shifted_x + sine * shifted_y
+        result[:, 1] = -sine * shifted_x + cosine * shifted_y
+    else:
+        result[:, 0] = pose_x + cosine * points[:, 0] - sine * points[:, 1]
+        result[:, 1] = pose_y + sine * points[:, 0] + cosine * points[:, 1]
+    return np.ascontiguousarray(result, dtype=np.float32)
+
+
+def extract_metric_boundary_points(
+    mask: np.ndarray,
+    intrinsics: Sequence[float],
+    camera_position: Sequence[float],
+    ribbon_height: float,
+    camera_roll: float = 0.0,
+    camera_pitch_down: float = 0.0,
+    camera_yaw: float = 0.0,
+    maximum_forward_distance: float = 8.0,
+    longitudinal_bin_size: float = 0.20,
+    minimum_lateral_separation: float = 0.55,
+    minimum_cluster_pixels: int = 2,
+    expected_lane_width: float = 0.0,
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Split projected red pixels into metric left and right boundary tracks.
+
+    This is a classical inverse-perspective histogram method. Within each
+    longitudinal bin, the largest lateral gap separates the two tape modes.
+    Bins containing only one red object are rejected rather than invented.
+    """
+    mask = np.asarray(mask)
+    if mask.ndim != 2 or longitudinal_bin_size <= 0.0:
+        empty = np.empty((0, 3), dtype=np.float32)
+        return empty, empty.copy()
+    rows, columns = np.nonzero(mask)
+    if rows.size == 0:
+        empty = np.empty((0, 3), dtype=np.float32)
+        return empty, empty.copy()
+    maximum_samples = 16000
+    stride = max(1, int(math.ceil(rows.size / maximum_samples)))
+    pixels = np.column_stack((columns[::stride], rows[::stride]))
+    projected = project_pixels_to_ribbon_ground(
+        pixels,
+        intrinsics,
+        camera_position,
+        ribbon_height,
+        camera_roll=camera_roll,
+        camera_pitch_down=camera_pitch_down,
+        camera_yaw=camera_yaw,
+        maximum_forward_distance=maximum_forward_distance,
+    )
+    if projected.shape[0] < 2 * minimum_cluster_pixels:
+        empty = np.empty((0, 3), dtype=np.float32)
+        return empty, empty.copy()
+
+    bin_ids = np.floor(
+        projected[:, 0] / float(longitudinal_bin_size)
+    ).astype(np.int64)
+    paired_bins = []
+    single_bins = []
+    for bin_id in np.unique(bin_ids):
+        points = projected[bin_ids == bin_id]
+        if points.shape[0] < minimum_cluster_pixels:
+            continue
+        order = np.argsort(points[:, 1])
+        ordered = points[order]
+        gaps = np.diff(ordered[:, 1])
+        if (
+            points.shape[0] < 2 * minimum_cluster_pixels
+            or gaps.size == 0
+        ):
+            single_bins.append((
+                float(np.median(points[:, 0])),
+                float(np.median(points[:, 1])),
+            ))
+            continue
+        split = int(np.argmax(gaps)) + 1
+        if float(gaps[split - 1]) < minimum_lateral_separation:
+            single_bins.append((
+                float(np.median(points[:, 0])),
+                float(np.median(points[:, 1])),
+            ))
+            continue
+        right_cluster = ordered[:split]
+        left_cluster = ordered[split:]
+        if (
+            right_cluster.shape[0] < minimum_cluster_pixels
+            or left_cluster.shape[0] < minimum_cluster_pixels
+        ):
+            continue
+        left_x = float(np.median(left_cluster[:, 0]))
+        left_y = float(np.median(left_cluster[:, 1]))
+        right_x = float(np.median(right_cluster[:, 0]))
+        right_y = float(np.median(right_cluster[:, 1]))
+        raw_center_x = 0.5 * (left_x + right_x)
+        scale = 1.0
+        observed_width = left_y - right_y
+        if expected_lane_width > 0.0:
+            scale = expected_lane_width / max(observed_width, 1e-6)
+            if scale < 0.4 or scale > 2.5:
+                continue
+            camera_x = float(camera_position[0])
+            camera_y = float(camera_position[1])
+            left_x = camera_x + scale * (left_x - camera_x)
+            right_x = camera_x + scale * (right_x - camera_x)
+            left_y = camera_y + scale * (left_y - camera_y)
+            right_y = camera_y + scale * (right_y - camera_y)
+        paired_bins.append((
+            left_x, left_y, right_x, right_y, raw_center_x, scale
+        ))
+
+    left_points = [(item[0], item[1], 0.0) for item in paired_bins]
+    right_points = [(item[2], item[3], 0.0) for item in paired_bins]
+    if paired_bins:
+        paired_x = np.asarray([item[4] for item in paired_bins])
+        paired_left = np.asarray([item[1] for item in paired_bins])
+        paired_right = np.asarray([item[3] for item in paired_bins])
+        for point_x, point_y in single_bins:
+            nearest = int(np.argmin(np.abs(paired_x - point_x)))
+            longitudinal_gap = abs(float(paired_x[nearest]) - point_x)
+            if longitudinal_gap > 2.25 * longitudinal_bin_size:
+                continue
+            scale = float(paired_bins[nearest][5])
+            point_x = float(camera_position[0]) + scale * (
+                point_x - float(camera_position[0])
+            )
+            point_y = float(camera_position[1]) + scale * (
+                point_y - float(camera_position[1])
+            )
+            reference_x = 0.5 * (
+                paired_bins[nearest][0] + paired_bins[nearest][2]
+            )
+            longitudinal_gap = abs(reference_x - point_x)
+            left_distance = abs(point_y - float(paired_left[nearest]))
+            right_distance = abs(point_y - float(paired_right[nearest]))
+            continuity_limit = (
+                0.5 * minimum_lateral_separation
+                + 0.75 * longitudinal_gap
+            )
+            ambiguity_margin = 0.25 * minimum_lateral_separation
+            if (
+                left_distance <= continuity_limit
+                and left_distance + ambiguity_margin < right_distance
+            ):
+                left_points.append((point_x, point_y, 0.0))
+            elif (
+                right_distance <= continuity_limit
+                and right_distance + ambiguity_margin < left_distance
+            ):
+                right_points.append((point_x, point_y, 0.0))
+    left_points.sort(key=lambda point: point[0])
+    right_points.sort(key=lambda point: point[0])
+    return (
+        np.ascontiguousarray(left_points, dtype=np.float32).reshape(-1, 3),
+        np.ascontiguousarray(right_points, dtype=np.float32).reshape(-1, 3),
+    )
+
+
 def fit_ground_boundary(
     points: np.ndarray,
     minimum_longitudinal_span: float = 0.40,
     maximum_residual: float = 0.12,
+    polynomial_order: int = 1,
 ) -> Optional[GroundBoundary]:
     """Robustly fit a local metric boundary to projected ribbon samples."""
     points = np.asarray(points, dtype=np.float64)
     if points.ndim != 2 or points.shape[1] < 2:
         return None
     points = points[np.isfinite(points[:, :2]).all(axis=1)]
-    if points.shape[0] < 6:
+    polynomial_order = int(np.clip(polynomial_order, 1, 2))
+    minimum_samples = max(3, polynomial_order + 2)
+    if points.shape[0] < minimum_samples:
         return None
     longitudinal = points[:, 0]
     lateral = points[:, 1]
@@ -440,7 +681,7 @@ def fit_ground_boundary(
         return None
 
     keep = np.ones(points.shape[0], dtype=bool)
-    coefficients = np.polyfit(longitudinal, lateral, 1)
+    coefficients = np.polyfit(longitudinal, lateral, polynomial_order)
     for _ in range(2):
         residuals = np.abs(
             lateral - np.polyval(coefficients, longitudinal)
@@ -448,10 +689,12 @@ def fit_ground_boundary(
         median = float(np.median(residuals[keep]))
         cutoff = max(0.02, min(maximum_residual, 2.5 * median))
         next_keep = residuals <= cutoff
-        if np.count_nonzero(next_keep) < 6:
+        if np.count_nonzero(next_keep) < minimum_samples:
             break
         keep = next_keep
-        coefficients = np.polyfit(longitudinal[keep], lateral[keep], 1)
+        coefficients = np.polyfit(
+            longitudinal[keep], lateral[keep], polynomial_order
+        )
 
     residual = float(np.sqrt(np.mean(
         np.square(
@@ -461,12 +704,133 @@ def fit_ground_boundary(
     )))
     if residual > maximum_residual:
         return None
+    if polynomial_order == 2:
+        curvature, slope, intercept = coefficients
+    else:
+        slope, intercept = coefficients
+        curvature = 0.0
     return GroundBoundary(
-        slope=float(coefficients[0]),
-        intercept=float(coefficients[1]),
+        slope=float(slope),
+        intercept=float(intercept),
         x_min=float(np.min(longitudinal[keep])),
         x_max=float(np.max(longitudinal[keep])),
         residual=residual,
+        curvature=float(curvature),
+    )
+
+
+def _fit_paired_corridor_boundaries(
+    left_points: np.ndarray,
+    right_points: np.ndarray,
+    minimum_lane_width: float,
+    maximum_lane_width: float,
+    minimum_longitudinal_span: float,
+    maximum_fit_residual: float,
+    polynomial_order: int,
+) -> Optional[Tuple[GroundBoundary, GroundBoundary]]:
+    """Fit one centerline from paired bins and keep the narrowest width.
+
+    The inverse-perspective extractor emits the left and right median from the
+    same longitudinal bin. Fitting those edges independently makes short arc
+    observations diverge badly when extrapolated back to the body. A shared
+    centerline preserves the observed corridor geometry, while the minimum
+    paired width is a conservative bound for footprint checking.
+    """
+    left_points = np.asarray(left_points, dtype=np.float64)
+    right_points = np.asarray(right_points, dtype=np.float64)
+    minimum_samples = max(3, int(polynomial_order) + 2)
+    if (
+        left_points.ndim != 2 or right_points.ndim != 2
+        or left_points.shape[1] < 2 or right_points.shape[1] < 2
+        or left_points.shape[0] < minimum_samples
+        or right_points.shape[0] < minimum_samples
+    ):
+        return None
+    left_points = left_points[
+        np.isfinite(left_points[:, :2]).all(axis=1)
+    ]
+    right_points = right_points[
+        np.isfinite(right_points[:, :2]).all(axis=1)
+    ]
+    if (
+        left_points.shape[0] < minimum_samples
+        or right_points.shape[0] < minimum_samples
+    ):
+        return None
+
+    left_points = left_points[np.argsort(left_points[:, 0])]
+    right_points = right_points[np.argsort(right_points[:, 0])]
+    combined_x = np.unique(np.concatenate((
+        left_points[:, 0], right_points[:, 0]
+    )))
+    spacings = np.diff(combined_x)
+    spacings = spacings[spacings > 1e-4]
+    typical_spacing = (
+        float(np.median(spacings)) if spacings.size else 0.10
+    )
+    maximum_pair_mismatch = max(0.08, 0.5 * typical_spacing)
+    paired_left = []
+    paired_right = []
+    left_index = 0
+    right_index = 0
+    while (
+        left_index < left_points.shape[0]
+        and right_index < right_points.shape[0]
+    ):
+        difference = (
+            left_points[left_index, 0] - right_points[right_index, 0]
+        )
+        if abs(difference) <= maximum_pair_mismatch:
+            paired_left.append(left_points[left_index])
+            paired_right.append(right_points[right_index])
+            left_index += 1
+            right_index += 1
+        elif difference < 0.0:
+            left_index += 1
+        else:
+            right_index += 1
+    if len(paired_left) < minimum_samples:
+        return None
+    paired_left = np.asarray(paired_left)
+    paired_right = np.asarray(paired_right)
+    widths = paired_left[:, 1] - paired_right[:, 1]
+    if (
+        np.any(widths < minimum_lane_width)
+        or np.any(widths > maximum_lane_width)
+    ):
+        return None
+
+    half_width = 0.5 * float(np.min(widths))
+    center_points = np.vstack((
+        np.column_stack((
+            left_points[:, 0],
+            left_points[:, 1] - half_width,
+            np.zeros(left_points.shape[0], dtype=np.float64),
+        )),
+        np.column_stack((
+            right_points[:, 0],
+            right_points[:, 1] + half_width,
+            np.zeros(right_points.shape[0], dtype=np.float64),
+        )),
+    ))
+    center = fit_ground_boundary(
+        center_points,
+        minimum_longitudinal_span,
+        maximum_fit_residual,
+        polynomial_order,
+    )
+    if center is None:
+        return None
+    common = {
+        'slope': center.slope,
+        'x_min': center.x_min,
+        'x_max': center.x_max,
+        'residual': center.residual,
+        'curvature': center.curvature,
+    }
+    return (
+        GroundBoundary(intercept=center.intercept + half_width, **common),
+        GroundBoundary(intercept=center.intercept - half_width, **common),
     )
 
 
@@ -481,14 +845,29 @@ def build_ground_corridor(
     maximum_lane_width: float = 5.00,
     minimum_longitudinal_span: float = 0.40,
     maximum_fit_residual: float = 0.12,
+    polynomial_order: int = 1,
 ) -> Optional[GroundCorridor]:
     """Build a geometrically checked corridor below the two elevated tapes."""
-    left = fit_ground_boundary(
-        left_points, minimum_longitudinal_span, maximum_fit_residual
+    paired_boundaries = _fit_paired_corridor_boundaries(
+        left_points,
+        right_points,
+        minimum_lane_width,
+        maximum_lane_width,
+        minimum_longitudinal_span,
+        maximum_fit_residual,
+        polynomial_order,
     )
-    right = fit_ground_boundary(
-        right_points, minimum_longitudinal_span, maximum_fit_residual
-    )
+    if paired_boundaries is None:
+        left = fit_ground_boundary(
+            left_points, minimum_longitudinal_span, maximum_fit_residual,
+            polynomial_order,
+        )
+        right = fit_ground_boundary(
+            right_points, minimum_longitudinal_span, maximum_fit_residual,
+            polynomial_order,
+        )
+    else:
+        left, right = paired_boundaries
     if left is None or right is None:
         return None
     if max(left.x_min, right.x_min) > maximum_near_extrapolation:
@@ -513,7 +892,10 @@ def build_ground_corridor(
     center_ahead = 0.5 * (
         left.y_at(checked_lookahead) + right.y_at(checked_lookahead)
     )
-    center_slope = 0.5 * (left.slope + right.slope)
+    center_slope = 0.5 * (
+        left.slope_at(checked_lookahead)
+        + right.slope_at(checked_lookahead)
+    )
     fit_scale = max(maximum_fit_residual, 1e-6)
     fit_confidence = math.exp(
         -max(left.residual, right.residual) / fit_scale
@@ -526,6 +908,10 @@ def build_ground_corridor(
         heading_error=float(math.atan(center_slope)),
         minimum_width=float(np.min(widths)),
         confidence=float(np.clip(image_confidence * fit_confidence, 0.0, 1.0)),
+        center_curvature=float(
+            (left.curvature + right.curvature)
+            / math.pow(1.0 + center_slope * center_slope, 1.5)
+        ),
     )
 
 
@@ -554,6 +940,28 @@ def _footprint_clearance(
     return float(min(np.min(left_clearance), np.min(right_clearance)))
 
 
+def sample_unicycle_trajectory(
+    linear_x: float,
+    angular_z: float,
+    prediction_horizon: float,
+    prediction_step: float = 0.10,
+) -> np.ndarray:
+    """Sample planar ``(x, y, yaw)`` poses for a constant velocity command."""
+    if prediction_step <= 0.0:
+        raise ValueError('prediction_step must be positive')
+    samples = max(1, int(math.ceil(prediction_horizon / prediction_step)))
+    times = np.linspace(0.0, max(float(prediction_horizon), 0.0), samples + 1)
+    yaw = float(angular_z) * times
+    if abs(angular_z) < 1e-6:
+        pose_x = float(linear_x) * times
+        pose_y = np.zeros_like(times)
+    else:
+        radius = float(linear_x) / float(angular_z)
+        pose_x = radius * np.sin(yaw)
+        pose_y = radius * (1.0 - np.cos(yaw))
+    return np.column_stack((pose_x, pose_y, yaw))
+
+
 def command_stays_inside_corridor(
     corridor: GroundCorridor,
     linear_x: float,
@@ -566,16 +974,13 @@ def command_stays_inside_corridor(
     prediction_step: float = 0.10,
 ) -> bool:
     """Check a unicycle command against the inflated footprint sweep."""
-    samples = max(1, int(math.ceil(prediction_horizon / prediction_step)))
-    for time_s in np.linspace(0.0, prediction_horizon, samples + 1):
-        yaw = angular_z * time_s
-        if abs(angular_z) < 1e-6:
-            pose_x = linear_x * time_s
-            pose_y = 0.0
-        else:
-            radius = linear_x / angular_z
-            pose_x = radius * math.sin(yaw)
-            pose_y = radius * (1.0 - math.cos(yaw))
+    trajectory = sample_unicycle_trajectory(
+        linear_x,
+        angular_z,
+        prediction_horizon,
+        prediction_step,
+    )
+    for pose_x, pose_y, yaw in trajectory:
         if _footprint_clearance(
             corridor,
             pose_x,
@@ -595,6 +1000,7 @@ def compute_metric_follow_command(
     max_angular_speed: float = 0.8,
     lateral_gain: float = 0.65,
     heading_gain: float = 1.1,
+    curvature_gain: float = 0.8,
     minimum_confidence: float = 0.12,
     footprint_front: float = 0.45,
     footprint_rear: float = 0.45,
@@ -620,9 +1026,23 @@ def compute_metric_follow_command(
     if current_clearance < boundary_safety_margin:
         return FollowCommand(0.0, 0.0, False, 'boundary_clearance_stop')
 
-    angular = float(np.clip(
+    centering_room = max(
+        0.10,
+        0.5 * corridor.minimum_width
+        - footprint_half_width - boundary_safety_margin,
+    )
+    alignment_scale = float(np.clip(
+        1.0 - abs(corridor.center_offset) / centering_room,
+        0.0,
+        1.0,
+    ))
+    nominal_angular = float(np.clip(
         lateral_gain * corridor.center_offset
-        + heading_gain * corridor.heading_error,
+        + alignment_scale * (
+            heading_gain * corridor.heading_error
+            + curvature_gain * max(nominal_speed, 0.0)
+            * corridor.center_curvature
+        ),
         -max_angular_speed,
         max_angular_speed,
     ))
@@ -632,25 +1052,50 @@ def compute_metric_follow_command(
         0.0,
         1.0,
     ))
-    steering_scale = float(np.clip(
-        1.0 - abs(angular) / max(max_angular_speed, 1e-6), 0.25, 1.0
+    curvature_scale = float(np.clip(
+        1.0 / (1.0 + 2.0 * abs(corridor.center_curvature)),
+        0.40,
+        1.0,
     ))
-    speed = max(0.0, nominal_speed) * clearance_scale * steering_scale
-    for scale in (1.0, 0.75, 0.50, 0.25):
-        candidate_speed = speed * scale
-        if command_stays_inside_corridor(
-            corridor,
-            candidate_speed,
-            angular,
-            footprint_front,
-            footprint_rear,
-            footprint_half_width,
-            boundary_safety_margin,
-            prediction_horizon,
-        ):
-            return FollowCommand(
-                candidate_speed, angular, True, 'tracking_metric_corridor'
-            )
+    recovery_angular = float(np.clip(
+        lateral_gain * corridor.center_offset,
+        -max_angular_speed,
+        max_angular_speed,
+    ))
+    angular_candidates = (
+        (nominal_angular, 'tracking_metric_corridor'),
+        (recovery_angular, 'metric_corridor_recovery'),
+        (0.0, 'metric_corridor_recovery'),
+    )
+    tried = []
+    for angular, reason in angular_candidates:
+        if any(abs(angular - previous) < 1e-6 for previous in tried):
+            continue
+        tried.append(angular)
+        steering_scale = float(np.clip(
+            1.0 - abs(angular) / max(max_angular_speed, 1e-6),
+            0.25,
+            1.0,
+        ))
+        speed = (
+            max(0.0, nominal_speed)
+            * clearance_scale * steering_scale * curvature_scale
+        )
+        for scale in (1.0, 0.75, 0.50, 0.25):
+            candidate_speed = speed * scale
+            if command_stays_inside_corridor(
+                corridor,
+                candidate_speed,
+                angular,
+                footprint_front,
+                footprint_rear,
+                footprint_half_width,
+                boundary_safety_margin,
+                prediction_horizon,
+            ):
+                return FollowCommand(
+                    candidate_speed, angular, True, reason
+                )
     return FollowCommand(0.0, 0.0, False, 'predicted_boundary_violation')
 
 

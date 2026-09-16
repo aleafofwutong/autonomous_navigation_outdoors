@@ -16,6 +16,7 @@ red_boundary_follower:
     max_angular_speed: 0.80
     lateral_gain: 0.65
     heading_gain: 1.10
+    curvature_gain: 0.80
 
     # Metric boundary and inflated-body checks. Dimensions are metres.
     minimum_metric_confidence: 0.12
@@ -26,6 +27,20 @@ red_boundary_follower:
     maximum_lane_width: 5.00
     minimum_metric_span: 0.40
     maximum_fit_residual: 0.12
+    metric_bin_size: 0.20
+    minimum_metric_lateral_separation: 0.55
+    minimum_metric_cluster_pixels: 2
+    metric_polynomial_order: 2
+    # Set only after measuring a fixed-width course; zero disables scaling.
+    expected_lane_width: 0.0
+    # Short odometry-aligned memory covers the body area behind the camera.
+    # It is used only while the current frame still confirms both ribbons.
+    metric_history_duration_s: 20.0
+    metric_history_rear_distance: 1.0
+    metric_history_forward_distance: 3.0
+    metric_history_pose_timeout_s: 0.50
+    metric_history_max_pose_jump: 0.50
+    metric_history_max_yaw_jump_deg: 25.0
     footprint_front: 0.45
     footprint_rear: 0.45
     footprint_half_width: 0.36

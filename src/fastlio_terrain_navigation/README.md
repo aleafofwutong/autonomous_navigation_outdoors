@@ -153,9 +153,48 @@ The verified gait adapter must stop on a stale velocity stream (recommended
 timeout: no more than 0.5 s). A dead ROS process cannot retract the last UDP or
 hardware command after its communication context has already closed.
 
-Useful inspection topics are `/red_boundary/debug_image`,
-`/red_boundary/mask`, `/red_boundary/status`,
-`/red_boundary/tracking_valid`, and `/red_boundary/boundary_cloud`.
+Useful inspection topics are `/red_boundary/annotated_image`,
+`/red_boundary/debug_image`, `/red_boundary/mask`, `/red_boundary/status`,
+`/red_boundary/tracking_valid`, and `/red_boundary/boundary_cloud`. The two
+annotated-image aliases preserve the source camera header and show the red
+segmentation, white tape-pixel edges, yellow/cyan left/right tracks, green
+metric center path, magenta held-command arc, and frame-local velocity command.
+For example:
+
+```bash
+ros2 run rqt_image_view rqt_image_view /red_boundary/annotated_image
+```
+
+### Red-ribbon Gazebo test
+
+The dedicated Gazebo course has two 4 cm red tapes at 1.20 m, support posts,
+a forward 640 x 480, 120 degree wide-angle camera, and a terrain-following
+kinematic motion bridge.
+The route contains a straight, a radius-4 m 90 degree turn, another straight,
+a 14 degree ramp that climbs 1 m, and an upper platform. The robot starts 30 cm
+left of the road center so the first run also exercises closed-loop centering:
+
+```bash
+ros2 launch fastlio_terrain_navigation gazebo_red_boundary_demo.launch.py
+```
+
+The simulation supplies its measured 2 m boundary spacing through
+`expected_lane_width`; this lets the monocular projection recover depth when
+the tapes rise with the ramp. The hardware default is zero (disabled) and must
+not be enabled without measuring a genuinely fixed-width course.
+
+This launch is isolated on `/red_boundary/sim_cmd_vel`; it cannot command the
+physical robot. Use `gui:=false` for a headless test or
+`motion_enabled:=false` to inspect perception with a stationary model. To test
+fail-closed behavior while it is moving, remove one tape model:
+
+```bash
+ros2 service call /delete_entity gazebo_msgs/srv/DeleteEntity \
+  "{name: right_red_boundary}"
+```
+
+`/red_boundary/status` must change to `metric_boundaries_invalid`, and the next
+published simulation velocity must be zero.
 
 Expected inputs are:
 

@@ -8,6 +8,7 @@ import rclpy
 from gazebo_msgs.msg import EntityState
 from gazebo_msgs.srv import SetEntityState
 from geometry_msgs.msg import Twist
+from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 
 from .geometry import quaternion_from_euler
@@ -24,14 +25,22 @@ def request_has_timed_out(future, started_at, now, timeout_s):
     )
 
 
-def terrain_pose(x, y, yaw, sample=0.08):
+def red_boundary_course_height(x, y):
+    """Height of the straight ramp and platform in the ribbon course."""
+    in_course = abs(float(x) - 6.0) <= 1.5 and float(y) >= 9.0
+    if not in_course:
+        return 0.0
+    return float(np.clip((float(y) - 9.0) / 4.0, 0.0, 1.0))
+
+
+def terrain_pose(x, y, yaw, sample=0.08, height_function=terrain_height):
     """Return terrain-following z and orientation for a planar command pose."""
-    z = float(terrain_height(x, y))
+    z = float(height_function(x, y))
     dz_dx = float(
-        terrain_height(x + sample, y) - terrain_height(x - sample, y)
+        height_function(x + sample, y) - height_function(x - sample, y)
     ) / (2.0 * sample)
     dz_dy = float(
-        terrain_height(x, y + sample) - terrain_height(x, y - sample)
+        height_function(x, y + sample) - height_function(x, y - sample)
     ) / (2.0 * sample)
     forward = dz_dx * math.cos(yaw) + dz_dy * math.sin(yaw)
     lateral = -dz_dx * math.sin(yaw) + dz_dy * math.cos(yaw)
@@ -52,6 +61,8 @@ class GazeboMotionBridge(Node):
         self.declare_parameter('initial_x', -6.0)
         self.declare_parameter('initial_y', 0.0)
         self.declare_parameter('initial_yaw', 0.0)
+        self.declare_parameter('flat_terrain', False)
+        self.declare_parameter('terrain_profile', 'demo')
         self.declare_parameter('max_linear_speed', 0.8)
         self.declare_parameter('max_angular_speed', 1.2)
         self.declare_parameter('command_timeout_s', 0.5)
@@ -148,7 +159,20 @@ class GazeboMotionBridge(Node):
         self._set_pose(linear, angular)
 
     def _set_pose(self, linear, angular):
-        z, quaternion = terrain_pose(self.x, self.y, self.yaw)
+        if self.get_parameter('flat_terrain').value:
+            z = 0.0
+            quaternion = quaternion_from_euler(0.0, 0.0, self.yaw)
+        else:
+            profile = str(self.get_parameter('terrain_profile').value)
+            height_function = (
+                red_boundary_course_height
+                if profile == 'red_boundary_course'
+                else terrain_height
+            )
+            z, quaternion = terrain_pose(
+                self.x, self.y, self.yaw,
+                height_function=height_function,
+            )
         state = EntityState()
         state.name = self.entity_name
         state.reference_frame = 'world'
@@ -172,8 +196,11 @@ def main(args=None):
     node = GazeboMotionBridge()
     try:
         rclpy.spin(node)
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, ExternalShutdownException):
         pass
+    except Exception:
+        if rclpy.ok():
+            raise
     finally:
         node.destroy_node()
         if rclpy.ok():

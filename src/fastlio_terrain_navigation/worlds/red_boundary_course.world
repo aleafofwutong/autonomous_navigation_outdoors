@@ -1,0 +1,179 @@
+<?xml version="1.0"?>
+<sdf version="1.6">
+  <world name="red_boundary_course">
+    <gravity>0 0 -9.81</gravity>
+    <plugin name="gazebo_ros_state" filename="libgazebo_ros_state.so">
+      <ros><namespace>/gazebo</namespace></ros>
+      <update_rate>30.0</update_rate>
+    </plugin>
+    <physics name="ode" type="ode">
+      <max_step_size>0.004</max_step_size>
+      <real_time_update_rate>250</real_time_update_rate>
+      <real_time_factor>1.0</real_time_factor>
+    </physics>
+    <scene>
+      <ambient>0.55 0.55 0.55 1</ambient>
+      <background>0.72 0.80 0.88 1</background>
+      <shadows>true</shadows>
+    </scene>
+    <include><uri>model://sun</uri></include>
+    <include><uri>model://ground_plane</uri></include>
+
+    <!-- Centerline: x=-10..2, radius-4 left turn, y=4..9,
+         14 degree ramp y=9..13, then a one-metre-high platform. -->
+    <model name="road_surface">
+      <static>true</static>
+      <link name="road">
+        <visual name="incoming_straight">
+          <pose>-4 0 0.006 0 0 0</pose>
+          <geometry><box><size>12 2 0.012</size></box></geometry>
+          <material><ambient>0.16 0.18 0.19 1</ambient><diffuse>0.22 0.24 0.25 1</diffuse></material>
+        </visual>
+        <visual name="left_curve">
+          <pose>0 0 0.006 0 0 0</pose>
+          <geometry>
+            <polyline>
+              <height>0.012</height>
+              <point>2 -1</point><point>3.294 -0.830</point>
+              <point>4.500 -0.330</point><point>5.536 0.464</point>
+              <point>6.330 1.500</point><point>6.830 2.706</point>
+              <point>7 4</point><point>5 4</point>
+              <point>4.898 3.224</point><point>4.598 2.500</point>
+              <point>4.121 1.879</point><point>3.500 1.402</point>
+              <point>2.776 1.102</point><point>2 1</point>
+            </polyline>
+          </geometry>
+          <material><ambient>0.16 0.18 0.19 1</ambient><diffuse>0.22 0.24 0.25 1</diffuse></material>
+        </visual>
+        <visual name="outgoing_straight">
+          <pose>6 6.5 0.006 0 0 1.57079633</pose>
+          <geometry><box><size>5 2 0.012</size></box></geometry>
+          <material><ambient>0.16 0.18 0.19 1</ambient><diffuse>0.22 0.24 0.25 1</diffuse></material>
+        </visual>
+        <visual name="ramp">
+          <pose>6 11 0.50 0 -0.24497866 1.57079633</pose>
+          <geometry><box><size>4.1231 2 0.06</size></box></geometry>
+          <material><ambient>0.18 0.20 0.21 1</ambient><diffuse>0.26 0.28 0.29 1</diffuse></material>
+        </visual>
+        <visual name="upper_platform">
+          <pose>6 17 1.006 0 0 1.57079633</pose>
+          <geometry><box><size>8 2 0.012</size></box></geometry>
+          <material><ambient>0.16 0.18 0.19 1</ambient><diffuse>0.22 0.24 0.25 1</diffuse></material>
+        </visual>
+      </link>
+    </model>
+
+    <!-- Left boundary is the inside of the turn. All tape sections are 4 cm
+         high and remain 1.20 m above their local road surface. -->
+    <model name="left_red_boundary">
+      <static>true</static>
+      <link name="left_tape_and_posts">
+        <visual name="tape">
+          <pose>-4 1 1.20 0 0 0</pose>
+          <geometry><box><size>12 0.018 0.04</size></box></geometry>
+          <material><ambient>0.85 0.01 0.01 1</ambient><diffuse>1 0.01 0.01 1</diffuse></material>
+        </visual>
+        <visual name="curve_tape">
+          <pose>0 0 1.18 0 0 0</pose>
+          <geometry>
+            <polyline>
+              <height>0.04</height>
+              <point>2 0.990</point><point>2.779 1.093</point>
+              <point>3.505 1.393</point><point>4.128 1.872</point>
+              <point>4.607 2.495</point><point>4.908 3.221</point>
+              <point>5.010 4</point><point>4.990 4</point>
+              <point>4.888 3.226</point><point>4.589 2.505</point>
+              <point>4.114 1.886</point><point>3.495 1.411</point>
+              <point>2.774 1.112</point><point>2 1.010</point>
+            </polyline>
+          </geometry>
+          <material><ambient>0.85 0.01 0.01 1</ambient><diffuse>1 0.01 0.01 1</diffuse></material>
+        </visual>
+        <visual name="outgoing_tape">
+          <pose>5 6.5 1.20 0 0 1.57079633</pose>
+          <geometry><box><size>5 0.018 0.04</size></box></geometry>
+          <material><ambient>0.85 0.01 0.01 1</ambient><diffuse>1 0.01 0.01 1</diffuse></material>
+        </visual>
+        <visual name="ramp_tape">
+          <pose>5 11 1.70 0 -0.24497866 1.57079633</pose>
+          <geometry><box><size>4.1231 0.018 0.04</size></box></geometry>
+          <material><ambient>0.85 0.01 0.01 1</ambient><diffuse>1 0.01 0.01 1</diffuse></material>
+        </visual>
+        <visual name="platform_tape">
+          <pose>5 17 2.20 0 0 1.57079633</pose>
+          <geometry><box><size>8 0.018 0.04</size></box></geometry>
+          <material><ambient>0.85 0.01 0.01 1</ambient><diffuse>1 0.01 0.01 1</diffuse></material>
+        </visual>
+        <visual name="post_00"><pose>-9 1 0.60 0 0 0</pose><geometry><cylinder><radius>0.025</radius><length>1.20</length></cylinder></geometry></visual>
+        <visual name="post_01"><pose>-6 1 0.60 0 0 0</pose><geometry><cylinder><radius>0.025</radius><length>1.20</length></cylinder></geometry></visual>
+        <visual name="post_02"><pose>-3 1 0.60 0 0 0</pose><geometry><cylinder><radius>0.025</radius><length>1.20</length></cylinder></geometry></visual>
+        <visual name="post_03"><pose>0 1 0.60 0 0 0</pose><geometry><cylinder><radius>0.025</radius><length>1.20</length></cylinder></geometry></visual>
+        <visual name="post_04"><pose>4.60 2.50 0.60 0 0 0</pose><geometry><cylinder><radius>0.025</radius><length>1.20</length></cylinder></geometry></visual>
+        <visual name="post_05"><pose>5 6.5 0.60 0 0 0</pose><geometry><cylinder><radius>0.025</radius><length>1.20</length></cylinder></geometry></visual>
+        <visual name="post_06"><pose>5 9 0.60 0 0 0</pose><geometry><cylinder><radius>0.025</radius><length>1.20</length></cylinder></geometry></visual>
+        <visual name="post_07"><pose>5 11 1.10 0 0 0</pose><geometry><cylinder><radius>0.025</radius><length>1.20</length></cylinder></geometry></visual>
+        <visual name="post_08"><pose>5 13 1.60 0 0 0</pose><geometry><cylinder><radius>0.025</radius><length>1.20</length></cylinder></geometry></visual>
+        <visual name="post_09"><pose>5 17 1.60 0 0 0</pose><geometry><cylinder><radius>0.025</radius><length>1.20</length></cylinder></geometry></visual>
+      </link>
+    </model>
+
+    <model name="right_red_boundary">
+      <static>true</static>
+      <link name="right_tape_and_posts">
+        <visual name="tape">
+          <pose>-4 -1 1.20 0 0 0</pose>
+          <geometry><box><size>12 0.018 0.04</size></box></geometry>
+          <material><ambient>0.85 0.01 0.01 1</ambient><diffuse>1 0.01 0.01 1</diffuse></material>
+        </visual>
+        <visual name="curve_tape">
+          <pose>0 0 1.18 0 0 0</pose>
+          <geometry>
+            <polyline>
+              <height>0.04</height>
+              <point>2 -1.010</point><point>3.297 -0.839</point>
+              <point>4.505 -0.339</point><point>5.543 0.457</point>
+              <point>6.339 1.495</point><point>6.839 2.703</point>
+              <point>7.010 4</point><point>6.990 4</point>
+              <point>6.820 2.709</point><point>6.321 1.505</point>
+              <point>5.528 0.472</point><point>4.495 -0.321</point>
+              <point>3.291 -0.819</point><point>2 -0.990</point>
+            </polyline>
+          </geometry>
+          <material><ambient>0.85 0.01 0.01 1</ambient><diffuse>1 0.01 0.01 1</diffuse></material>
+        </visual>
+        <visual name="outgoing_tape">
+          <pose>7 6.5 1.20 0 0 1.57079633</pose>
+          <geometry><box><size>5 0.018 0.04</size></box></geometry>
+          <material><ambient>0.85 0.01 0.01 1</ambient><diffuse>1 0.01 0.01 1</diffuse></material>
+        </visual>
+        <visual name="ramp_tape">
+          <pose>7 11 1.70 0 -0.24497866 1.57079633</pose>
+          <geometry><box><size>4.1231 0.018 0.04</size></box></geometry>
+          <material><ambient>0.85 0.01 0.01 1</ambient><diffuse>1 0.01 0.01 1</diffuse></material>
+        </visual>
+        <visual name="platform_tape">
+          <pose>7 17 2.20 0 0 1.57079633</pose>
+          <geometry><box><size>8 0.018 0.04</size></box></geometry>
+          <material><ambient>0.85 0.01 0.01 1</ambient><diffuse>1 0.01 0.01 1</diffuse></material>
+        </visual>
+        <visual name="post_00"><pose>-9 -1 0.60 0 0 0</pose><geometry><cylinder><radius>0.025</radius><length>1.20</length></cylinder></geometry></visual>
+        <visual name="post_01"><pose>-6 -1 0.60 0 0 0</pose><geometry><cylinder><radius>0.025</radius><length>1.20</length></cylinder></geometry></visual>
+        <visual name="post_02"><pose>-3 -1 0.60 0 0 0</pose><geometry><cylinder><radius>0.025</radius><length>1.20</length></cylinder></geometry></visual>
+        <visual name="post_03"><pose>0 -1 0.60 0 0 0</pose><geometry><cylinder><radius>0.025</radius><length>1.20</length></cylinder></geometry></visual>
+        <visual name="post_04"><pose>6.33 1.50 0.60 0 0 0</pose><geometry><cylinder><radius>0.025</radius><length>1.20</length></cylinder></geometry></visual>
+        <visual name="post_05"><pose>7 6.5 0.60 0 0 0</pose><geometry><cylinder><radius>0.025</radius><length>1.20</length></cylinder></geometry></visual>
+        <visual name="post_06"><pose>7 9 0.60 0 0 0</pose><geometry><cylinder><radius>0.025</radius><length>1.20</length></cylinder></geometry></visual>
+        <visual name="post_07"><pose>7 11 1.10 0 0 0</pose><geometry><cylinder><radius>0.025</radius><length>1.20</length></cylinder></geometry></visual>
+        <visual name="post_08"><pose>7 13 1.60 0 0 0</pose><geometry><cylinder><radius>0.025</radius><length>1.20</length></cylinder></geometry></visual>
+        <visual name="post_09"><pose>7 17 1.60 0 0 0</pose><geometry><cylinder><radius>0.025</radius><length>1.20</length></cylinder></geometry></visual>
+      </link>
+    </model>
+
+    <gui fullscreen="0">
+      <camera name="course_overview">
+        <pose>-12 -14 11 0 0.48 0.72</pose>
+        <view_controller>orbit</view_controller>
+      </camera>
+    </gui>
+  </world>
+</sdf>
