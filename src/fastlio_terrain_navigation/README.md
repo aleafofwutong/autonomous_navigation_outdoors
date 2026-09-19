@@ -432,12 +432,16 @@ ros2 launch fastlio_terrain_navigation terrain_demo.launch.py exploration:=true
 
 It sends ordinary `NavigateToPose` goals to the same Nav2 action as RViz. The
 goal is always selected from known, non-lethal cells and is at least
-`frontier_clearance_m` (default 0.85 m) from the unknown boundary; an unseen
+`frontier_clearance_m` (default 0.60 m) from the unknown boundary; an unseen
 map edge is never treated as a traversable target. Candidate reachability also
-erodes the entire known corridor by `path_clearance_m` (default 0.45 m), so a
+erodes the entire known corridor by `path_clearance_m` (default 0.30 m), so a
 point-sized gap is not offered to Nav2 as a route for the rectangular body.
 Current heading is a ranking preference only; it reduces unnecessary initial
 turning without changing which terrain is considered known or traversable.
+An active frontier must fail three consecutive safety checks before it is
+canceled, preventing a single changing lidar cell from interrupting progress.
+Bootstrap rotation is still footprint collision-checked by Nav2, but is not
+mistaken for a frontier staging goal by that extra check.
 
 The explorer repeatedly moves to reachable staging cells with the highest
 nearby unknown-area gain. Visited frontiers remain excluded. Failed or stagnant

@@ -335,6 +335,58 @@ def test_bootstrap_scan_stops_after_bounded_number_of_turns():
     assert not explorer._try_bootstrap_scan()
 
 
+def test_bootstrap_scan_is_not_canceled_by_frontier_clearance_check():
+    explorer = TerrainExplorer.__new__(TerrainExplorer)
+    explorer.cancel_pending = False
+    explorer.goal_target = (0.0, 0.0)
+    explorer.goal_kind = 'bootstrap_scan'
+    explorer.goal_started = 0.0
+    explorer.goal_unsafe_cycles = 0
+    explorer.get_parameter = lambda name: SimpleNamespace(
+        value={'bootstrap_scan_timeout_s': 20.0}[name]
+    )
+    canceled = []
+    explorer._cancel_active_goal = canceled.append
+
+    explorer._monitor_active_goal(now=10.0)
+
+    assert canceled == []
+    assert explorer.goal_unsafe_cycles == 0
+
+
+def test_frontier_goal_requires_repeated_unsafe_observations(monkeypatch):
+    monkeypatch.setattr(
+        'fastlio_terrain_navigation.terrain_explorer.point_is_traversable',
+        lambda *_args, **_kwargs: False,
+    )
+    explorer = TerrainExplorer.__new__(TerrainExplorer)
+    explorer.cancel_pending = False
+    explorer.goal_target = (1.0, 2.0)
+    explorer.goal_kind = 'frontier'
+    explorer.goal_started = 0.0
+    explorer.goal_unsafe_cycles = 0
+    explorer.grid = object()
+    values = {
+        'goal_timeout_s': 120.0,
+        'max_cost': 70,
+        'obstacle_clearance_m': 0.35,
+        'goal_unsafe_confirmations': 3,
+    }
+    explorer.get_parameter = lambda name: SimpleNamespace(
+        value=values[name]
+    )
+    canceled = []
+    explorer._cancel_active_goal = canceled.append
+
+    explorer._monitor_active_goal(now=1.0)
+    explorer._monitor_active_goal(now=2.0)
+    assert canceled == []
+
+    explorer._monitor_active_goal(now=3.0)
+
+    assert canceled == ['frontier goal became unsafe']
+
+
 def test_failed_frontier_waits_for_cooldown_without_counting_completion():
     explorer = TerrainExplorer.__new__(TerrainExplorer)
     values = {

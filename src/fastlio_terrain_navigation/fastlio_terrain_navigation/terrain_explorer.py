@@ -384,15 +384,16 @@ class TerrainExplorer(Node):
         self.declare_parameter('costmap_topic', '/terrain_map/costmap')
         self.declare_parameter('odometry_topic', '/terrain/odometry_3d')
         self.declare_parameter('action_name', '/navigate_to_pose')
-        self.declare_parameter('frontier_clearance_m', 0.85)
-        self.declare_parameter('obstacle_clearance_m', 0.50)
-        self.declare_parameter('path_clearance_m', 0.45)
+        self.declare_parameter('frontier_clearance_m', 0.60)
+        self.declare_parameter('obstacle_clearance_m', 0.35)
+        self.declare_parameter('path_clearance_m', 0.30)
         self.declare_parameter('information_radius_m', 2.0)
         self.declare_parameter('distance_penalty', 0.35)
         self.declare_parameter('heading_penalty', 0.80)
         self.declare_parameter('min_goal_distance_m', 0.75)
         self.declare_parameter('goal_replan_period_s', 2.0)
         self.declare_parameter('goal_timeout_s', 120.0)
+        self.declare_parameter('goal_unsafe_confirmations', 3)
         self.declare_parameter('action_response_timeout_s', 15.0)
         self.declare_parameter('visited_goal_radius_m', 0.90)
         self.declare_parameter('failed_goal_radius_m', 1.75)
@@ -405,6 +406,7 @@ class TerrainExplorer(Node):
         self.declare_parameter('bootstrap_scan_enabled', True)
         self.declare_parameter('bootstrap_scan_yaw_step_rad', math.pi / 2.0)
         self.declare_parameter('bootstrap_scan_max_turns', 4)
+        self.declare_parameter('bootstrap_scan_timeout_s', 20.0)
         self.declare_parameter('completion_recheck_period_s', 10.0)
         self.declare_parameter('enabled', True)
 
@@ -428,6 +430,7 @@ class TerrainExplorer(Node):
         self.goal_request_future = None
         self.goal_request_started = 0.0
         self.goal_started = 0.0
+        self.goal_unsafe_cycles = 0
         self.goal_target: Optional[Tuple[float, float]] = None
         self.goal_kind: Optional[str] = None
         self.goal_known_start = 0
@@ -524,6 +527,7 @@ class TerrainExplorer(Node):
         if requested:
             self.no_candidate_cycles = 0
             self.bootstrap_scan_attempts = 0
+            self.goal_unsafe_cycles = 0
             self.visited_goals.clear()
             self.failed_goals.clear()
             self.last_plan_time = 0.0
@@ -617,17 +621,42 @@ class TerrainExplorer(Node):
     def _monitor_active_goal(self, now: float):
         if self.cancel_pending or self.goal_target is None:
             return
-        timeout = float(self.get_parameter('goal_timeout_s').value)
+        is_bootstrap_scan = self.goal_kind == 'bootstrap_scan'
+        timeout_name = (
+            'bootstrap_scan_timeout_s'
+            if is_bootstrap_scan else 'goal_timeout_s'
+        )
+        timeout = float(self.get_parameter(timeout_name).value)
         if now - self.goal_started > timeout:
-            self._cancel_active_goal('frontier goal timed out')
+            self._cancel_active_goal(
+                'bootstrap scan timed out'
+                if is_bootstrap_scan else 'frontier goal timed out'
+            )
             return
-        if not point_is_traversable(
+        # A bootstrap goal rotates at the robot's current position. The local
+        # controller already collision-checks the complete footprint; applying
+        # frontier staging clearance here made one fresh lidar cell cancel a
+        # 90-degree scan after only a fraction of the requested turn.
+        if is_bootstrap_scan:
+            return
+        traversable = point_is_traversable(
             self.grid,
             self.goal_target[0],
             self.goal_target[1],
             int(self.get_parameter('max_cost').value),
             float(self.get_parameter('obstacle_clearance_m').value),
-        ):
+        )
+        if traversable:
+            self.goal_unsafe_cycles = 0
+            return
+        self.goal_unsafe_cycles += 1
+        confirmations = max(
+            1,
+            int(
+                self.get_parameter('goal_unsafe_confirmations').value
+            ),
+        )
+        if self.goal_unsafe_cycles >= confirmations:
             self._cancel_active_goal('frontier goal became unsafe')
 
     def _plan_next_goal(self, recheck_only: bool = False):
@@ -784,6 +813,7 @@ class TerrainExplorer(Node):
         )
         self.goal_target = (x, y)
         self.goal_kind = goal_kind
+        self.goal_unsafe_cycles = 0
         self.goal_known_start = known_cell_count(self.grid)
         self.goal_request_started = time.monotonic()
         self.goal_request_future = self.action_client.send_goal_async(
@@ -898,6 +928,7 @@ class TerrainExplorer(Node):
         self.goal_target = None
         self.goal_kind = None
         self.goal_started = 0.0
+        self.goal_unsafe_cycles = 0
         self.last_plan_time = 0.0
 
     def _record_failed_goal(self, stagnant: bool):

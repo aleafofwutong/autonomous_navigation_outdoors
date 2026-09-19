@@ -4,15 +4,20 @@ terrain_explorer:
     costmap_topic: /terrain_map/costmap
     odometry_topic: /terrain/odometry_3d
     action_name: /navigate_to_pose
-    frontier_clearance_m: 0.85
-    obstacle_clearance_m: 0.50
-    path_clearance_m: 0.45
+    # At 0.10 m/cell these retain six cells to unknown terrain, four cells at
+    # the goal to obstacles, and three cells along the route. Nav2 continues
+    # to collision-check the full 0.68 x 0.60 m padded footprint.
+    frontier_clearance_m: 0.60
+    obstacle_clearance_m: 0.35
+    path_clearance_m: 0.30
     information_radius_m: 2.0
     distance_penalty: 0.35
     heading_penalty: 0.80
     min_goal_distance_m: 0.75
     goal_replan_period_s: 2.0
     goal_timeout_s: 120.0
+    # Reject transient terrain-map flicker without ignoring persistent hazards.
+    goal_unsafe_confirmations: 3
     action_response_timeout_s: 15.0
     visited_goal_radius_m: 0.90
     failed_goal_radius_m: 1.75
@@ -27,6 +32,7 @@ terrain_explorer:
     bootstrap_scan_enabled: true
     bootstrap_scan_yaw_step_rad: 1.5708
     bootstrap_scan_max_turns: 4
+    bootstrap_scan_timeout_s: 20.0
     # Completed exploration is rechecked without toggling the complete flag;
     # only a newly valid frontier resumes navigation.
     completion_recheck_period_s: 10.0
