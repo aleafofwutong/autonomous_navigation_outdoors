@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>M1 导航与安全监控</title>
+<link rel="stylesheet" href="/style.css">
+<script defer src="/app.js"></script>
+</head>
+<body>
+<header>
+  <div>
+    <div class="eyebrow">COPPER HAMMER · M1</div>
+    <h1>导航与安全监控</h1>
+    <div class="subtitle">实机状态 · 2.5D 地图 · 自主探索</div>
+  </div>
+  <div class="mode-badge">AUTONOMY + ESTOP</div>
+</header>
+
+<section class="statusbar" aria-label="状态摘要">
+  <div class="stat" id="st-web"><span class="k">网页链路</span><strong id="v-web">连接中</strong></div>
+  <div class="stat" id="st-robot"><span class="k">机器人</span><strong id="v-robot">--</strong></div>
+  <div class="stat" id="st-source"><span class="k">控制源</span><strong id="v-source">--</strong></div>
+  <div class="stat" id="st-motion"><span class="k">姿态</span><strong id="v-motion">--</strong></div>
+  <div class="stat" id="st-terrain"><span class="k">地形</span><strong id="v-terrain">--</strong></div>
+  <div class="stat" id="st-navigation"><span class="k">导航</span><strong id="v-navigation">--</strong></div>
+  <div class="stat" id="st-map"><span class="k">地图</span><strong id="v-map">--</strong></div>
+  <div class="stat" id="st-estop"><span class="k">急停回路</span><strong id="v-estop">--</strong></div>
+</section>
+
+<div id="notice" class="notice warn">正在连接 Orin 状态服务</div>
+
+<main>
+  <section class="panel" aria-labelledby="robot-title">
+    <div class="section-heading">
+      <div>
+        <span class="section-index">01</span>
+        <h2 id="robot-title">机器人状态</h2>
+      </div>
+      <span id="robot-live" class="live-dot">OFFLINE</span>
+    </div>
+    <dl class="metrics">
+      <div><dt>策略状态</dt><dd id="m-fsm">--</dd></div>
+      <div><dt>策略 ARM</dt><dd id="m-armed">--</dd></div>
+      <div><dt>机身状态</dt><dd id="m-machine">--</dd></div>
+      <div><dt>速度档位</dt><dd id="m-speed-level">--</dd></div>
+      <div><dt>前进速度</dt><dd id="m-speed-line">--</dd></div>
+      <div><dt>横向速度</dt><dd id="m-speed-side">--</dd></div>
+      <div><dt>角速度</dt><dd id="m-speed-yaw">--</dd></div>
+      <div><dt>移动缩放</dt><dd id="m-scale">--</dd></div>
+      <div><dt>机器人状态新鲜</dt><dd id="m-robot-fresh">--</dd></div>
+      <div><dt>地形状态新鲜</dt><dd id="m-terrain-fresh">--</dd></div>
+      <div><dt>策略阻断原因</dt><dd id="m-block">--</dd></div>
+      <div><dt>运动仲裁</dt><dd id="m-move-reason">--</dd></div>
+    </dl>
+  </section>
+
+  <section class="panel" aria-labelledby="exploration-title">
+    <div class="section-heading">
+      <div>
+        <span class="section-index">02</span>
+        <h2 id="exploration-title">地图探索</h2>
+      </div>
+      <span id="explorer-live" class="live-dot">WAITING</span>
+    </div>
+    <div class="exploration-status" id="exploration-status">等待探索节点</div>
+    <div class="navigation-controls" aria-label="自主导航控制">
+      <button id="btn-navigation-start" class="navigation-button start" type="button" disabled>
+        开始自主导航
+      </button>
+      <button id="btn-navigation-stop" class="navigation-button stop" type="button" disabled>
+        停止自主导航
+      </button>
+    </div>
+    <div class="map-progress" aria-label="已知地图比例">
+      <div id="map-progress-fill"></div>
+    </div>
+    <div class="map-progress-label">
+      <span>已知区域</span><strong id="map-known-percent">--</strong>
+    </div>
+    <dl class="metrics compact">
+      <div><dt>地图坐标系</dt><dd id="map-frame">--</dd></div>
+      <div><dt>地图尺寸</dt><dd id="map-size">--</dd></div>
+      <div><dt>分辨率</dt><dd id="map-resolution">--</dd></div>
+      <div><dt>已知栅格</dt><dd id="map-known">--</dd></div>
+      <div><dt>未知栅格</dt><dd id="map-unknown">--</dd></div>
+      <div><dt>不可通行栅格</dt><dd id="map-lethal">--</dd></div>
+      <div><dt>探索完成</dt><dd id="exploration-complete">--</dd></div>
+      <div><dt>地图更新延迟</dt><dd id="map-age">--</dd></div>
+      <div><dt>导航控制状态</dt><dd id="navigation-control-state">--</dd></div>
+      <div><dt>实机速度门</dt><dd id="navigation-command-gate">--</dd></div>
+      <div><dt>控制结果</dt><dd id="navigation-control-result">--</dd></div>
+    </dl>
+  </section>
+
+  <section class="panel safety-panel" aria-labelledby="safety-title">
+    <div class="section-heading">
+      <div>
+        <span class="section-index">03</span>
+        <h2 id="safety-title">安全回路</h2>
+      </div>
+      <span class="safety-lock">ONE-WAY</span>
+    </div>
+    <div class="safety-layout">
+      <button id="btn-estop" class="estop-button" type="button" disabled>
+        <span>急停</span>
+        <small>EMERGENCY STOP</small>
+      </button>
+      <dl class="safety-metrics">
+        <div><dt>软件急停</dt><dd id="s-software">--</dd></div>
+        <div><dt>硬件急停</dt><dd id="s-hardware">--</dd></div>
+        <div><dt>故障锁存</dt><dd id="s-fault">--</dd></div>
+        <div><dt>急停订阅者</dt><dd id="s-subscribers">--</dd></div>
+        <div><dt>策略解除</dt><dd id="s-disarm">--</dd></div>
+      </dl>
+    </div>
+    <div class="safety-note">网页只允许触发急停，不允许远程恢复。</div>
+  </section>
+</main>
+
+<footer>
+  <span>状态显示：/terrain_strategy/state · /terrain_explorer/status · /terrain_map/costmap</span>
+  <span>实机输出：/terrain_strategy/cmd_move_norm · 急停：/robot_gateway/safety/soft_estop_cmd</span>
+</footer>
+</body>
+</html>

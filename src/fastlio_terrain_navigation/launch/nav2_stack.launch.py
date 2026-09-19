@@ -21,6 +21,7 @@ def generate_launch_description():
     params_file = LaunchConfiguration('params_file')
     use_sim_time = LaunchConfiguration('use_sim_time')
     output_cmd_vel_topic = LaunchConfiguration('output_cmd_vel_topic')
+    costmap_topic = LaunchConfiguration('costmap_topic')
     common_parameters = [params_file, {'use_sim_time': use_sim_time}]
     lifecycle_nodes = [
         'controller_server',
@@ -37,13 +38,19 @@ def generate_launch_description():
         DeclareLaunchArgument(
             'output_cmd_vel_topic', default_value='/cmd_vel'
         ),
+        DeclareLaunchArgument(
+            'costmap_topic', default_value='/terrain_map/costmap'
+        ),
         Node(
             package='nav2_controller',
             executable='controller_server',
             name='controller_server',
             output='screen',
             parameters=common_parameters,
-            remappings=[('cmd_vel', 'cmd_vel_nav')],
+            remappings=[
+                ('cmd_vel', 'cmd_vel_nav'),
+                ('/terrain_map/costmap', costmap_topic),
+            ],
         ),
         Node(
             package='nav2_smoother',
@@ -58,6 +65,7 @@ def generate_launch_description():
             name='planner_server',
             output='screen',
             parameters=common_parameters,
+            remappings=[('/terrain_map/costmap', costmap_topic)],
         ),
         Node(
             package='nav2_behaviors',

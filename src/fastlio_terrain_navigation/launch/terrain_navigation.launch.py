@@ -77,6 +77,9 @@ def generate_launch_description():
             'output_cmd_vel_topic', default_value='/cmd_vel'
         ),
         DeclareLaunchArgument(
+            'costmap_topic', default_value='/terrain_map/costmap'
+        ),
+        DeclareLaunchArgument(
             'robot_description_file', default_value=xacro_file
         ),
         DeclareLaunchArgument('mapper_params', default_value=mapper_params),
@@ -159,6 +162,7 @@ def generate_launch_description():
                 'output_cmd_vel_topic': LaunchConfiguration(
                     'output_cmd_vel_topic'
                 ),
+                'costmap_topic': LaunchConfiguration('costmap_topic'),
             }.items(),
         ),
         Node(

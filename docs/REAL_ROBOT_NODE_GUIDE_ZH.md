@@ -1,0 +1,204 @@
+# M1 实机 ROS 2 节点与操作说明
+
+本文说明当前部署在 M1 机器狗与 Orin 上的雷达、相机、运动控制、自主导航和彩带分割节点。验证日期为 2026-09-19。完整接口表见
+[REAL_ROBOT_ROS_NODES.md](REAL_ROBOT_ROS_NODES.md)。
+
+## 1. 系统拓扑
+
+```text
+机器狗机身
+  雷达 /rslidar_sdk/rslidar_sdk_node
+  相机 /robot_camera -> 解码 /image_decode
+  位姿 /robot_tf
+            |
+            | ROS 2 / rmw_zenoh
+            v
+Orin
+  点云注册 -> 2.5D 高程图 -> Nav2 -> 探索目标
+                                 |
+                                 v
+  速度平滑 -> 安全门控 -> 地形策略 -> SDK Move() -> 机身
+            ^
+            |
+  网页只控制开始/停止和急停，不直接发布速度
+```
+
+运行环境：ROS 2 Humble，`ROS_DOMAIN_ID=24`，`rmw_zenoh_cpp`。Orin 工作空间为
+`/home/nvidia/m1_terrain_calibration_ws`。
+
+## 2. 五类关键节点
+
+### 2.1 雷达发布节点
+
+- 节点：`/rslidar_sdk/rslidar_sdk_node`
+- 所属：机器狗机身平台，不是本仓库进程
+- 前雷达：`/front_lidar`
+- 后雷达：`/rear_lidar`
+- 消息：`sensor_msgs/msg/PointCloud2`
+- 实测字段：`x, y, z, intensity, ring, timestamp`
+- IMU：`/front_lidar/imu`、`/rear_lidar/imu`
+
+两个雷达均在线。当前高程建图只使用前雷达；后雷达源时间戳尚未与里程计时钟完成验证，因此不能直接融合。
+
+### 2.2 相机发布与解码节点
+
+- 传输节点：`/robot_camera`
+- 前相机压缩图：`/front_camera/image_compressed`
+- 后相机压缩图：`/rear_camera/image_compressed`
+- 压缩格式：JPEG，消息为 `sensor_msgs/msg/CompressedImage`
+- 解码节点：`/image_decode`
+- 前相机 RGB：`/front_camera/image`
+- 后相机 RGB：`/rear_camera/image`
+- 解码格式：`rgb8`，消息为 `sensor_msgs/msg/Image`
+
+这两个节点也属于机器狗机身平台，通过网络出现在 Orin 的 ROS 图中。当前没有
+`/front_camera/camera_info`，所以只能可靠做图像空间彩带标注，不能把彩带边界安全地投影为米制地图边界。
+
+### 2.3 运动控制节点
+
+运动命令链如下：
+
+```text
+/controller_server (MPPI)
+  -> /cmd_vel_nav                     SI 单位速度
+  -> /velocity_smoother
+  -> /navigation/dry_run/cmd_vel      SI 单位限速后速度
+  -> /navigation_command_gate         默认关闭，0.30 s 看门狗
+  -> /terrain_strategy/cmd_move_norm  SDK 归一化速度
+  -> /terrain_strategy_switcher
+  -> Genisom HighLevel SDK Move()
+```
+
+关键节点：
+
+| 节点 | 作用 | 源码/来源 |
+| --- | --- | --- |
+| `/navigation_command_gate` | 把 Nav2 的 SI 速度限幅并转换为 SDK 归一化速度；关闭或超时时发布零 | `src/fastlio_terrain_navigation/fastlio_terrain_navigation/navigation_command_gate.py` |
+| `/terrain_strategy_switcher` | 唯一允许调用实机 `Move()` 的节点；检查控制权、姿态、地形、急停和数据新鲜度 | Orin 工作空间中的独立包 `m1_terrain_strategy_switcher` |
+| `/m1_navigation_monitor_web` | 网页开始/停止导航和单向急停；不发布速度 | `deploy/orin/m1_terrain_teleop_web/` |
+
+门控最大归一化输出为前进 `0.25`、横移 `0.25`、转向 `0.35`；换算参考值分别为
+`0.65 m/s`、`0.20 m/s` 和 `1.20 rad/s`。
+
+### 2.4 自主导航节点
+
+| 节点 | 作用 | 主要接口 |
+| --- | --- | --- |
+| `/orin_front_lidar_registration` | 使用最近的 6DoF 里程计和雷达外参注册前雷达点云 | `/front_lidar` + `/odom/current_pose` -> `/navigation/front_cloud_registered` |
+| `/terrain_mapper` | 生成高程、坡度、起伏度、台阶、悬空、悬崖和综合代价 | `/terrain_map/*`、`/terrain_map/costmap` |
+| `/planner_server` | Smac 2D、Theta*、NavFn 全局规划 | Nav2 规划服务/动作 |
+| `/controller_server` | MPPI 局部跟踪，配置有 DWB 备用控制器 | `/cmd_vel_nav` |
+| `/velocity_smoother` | 速度、加速度约束 | `/navigation/dry_run/cmd_vel` |
+| `/bt_navigator` | 执行 `NavigateToPose` 行为树 | `/navigate_to_pose` |
+| `/terrain_explorer` | 从已知可通行区域选择安全的前沿探索点 | `/terrain_explorer/set_enabled` |
+| `/terrain_path_projector` | 把二维路径投影到高程层，供 RViz 显示三维路径 | 三维路径话题 |
+
+探索终点位于已知区域内侧 `0.85 m`，要求至少 `0.50 m` 障碍净距和 `0.45 m` 路径净距。规划不会把未知栅格当作可通行区域。
+
+### 2.5 彩带分割节点
+
+- 分割/跟踪节点：`/red_boundary_follower`
+- 源码：`src/fastlio_terrain_navigation/fastlio_terrain_navigation/red_boundary_follower.py`
+- 代价融合节点：`/ribbon_costmap_fuser`
+- 源码：`src/fastlio_terrain_navigation/fastlio_terrain_navigation/ribbon_costmap_fuser.py`
+
+输入：
+
+```text
+/front_camera/image        sensor_msgs/msg/Image
+/front_camera/camera_info  sensor_msgs/msg/CameraInfo
+/front_lidar               sensor_msgs/msg/PointCloud2
+/terrain_map/costmap       nav_msgs/msg/OccupancyGrid
+```
+
+输出：
+
+```text
+/red_boundary/mask             二值分割图
+/red_boundary/debug_image      分割诊断图
+/red_boundary/annotated_image  RGB 彩带边界与规划路径叠加图
+/red_boundary/boundary_cloud   RViz 米制边界点云
+/red_boundary/status           当前状态/拒绝原因
+/red_boundary/tracking_valid   完整安全条件是否成立
+/terrain_map/ribbon_costmap    融合彩带边界后的代价地图
+```
+
+算法采用传统视觉：OpenCV HSV 两段红色阈值、形态学清理、几何线段/簇过滤、左右边界拟合和机身预测 footprint 越界检查。雷达独立执行前方障碍检查。任一相机、雷达、急停心跳或几何标定无效时输出零速度。
+
+彩带节点代码已经部署，但没有加入开机服务。原因是实机尚无相机内参话题且头部相机外参未标定；在这两项完成前启用米制彩带约束会产生错误的道路边界。
+
+## 3. 推荐启动方式
+
+整个实机栈由 systemd 统一管理，避免重复节点和多个速度发布者：
+
+```bash
+sudo systemctl start m1-autonomy-stack.service
+sudo systemctl stop m1-autonomy-stack.service
+sudo systemctl status m1-autonomy-stack.service
+sudo journalctl -u m1-autonomy-stack.service -f
+```
+
+开机服务调用：
+
+```text
+/home/nvidia/m1_terrain_calibration_ws/deploy/orin/start_m1_autonomy_stack.sh
+```
+
+它会启动地形监控、策略节点、`orin_exploration_preview.launch.py` 和网页节点。服务启动后仍保持：探索关闭、命令门控关闭、策略未武装，不会自动运动。
+
+网页地址：`http://100.68.24.27:8081/`。
+
+不要在 systemd 服务运行时手动再启动同一套 launch。需要单独调试时，先停止服务；只读检查无需停止。
+
+## 4. 只读检查命令
+
+每个新终端先执行：
+
+```bash
+source /opt/ros/humble/setup.bash
+source /home/nvidia/m1_terrain_calibration_ws/install/setup.bash
+export ROS_DOMAIN_ID=24
+export ROS_LOCALHOST_ONLY=0
+export RMW_IMPLEMENTATION=rmw_zenoh_cpp
+export ZENOH_SESSION_CONFIG_URI=/home/nvidia/m1_terrain_calibration_ws/config/zenoh_session.json5
+```
+
+检查传感器和格式：
+
+```bash
+ros2 node info /rslidar_sdk/rslidar_sdk_node
+ros2 topic echo /front_lidar --once --field fields
+ros2 node info /robot_camera
+ros2 node info /image_decode
+ros2 topic echo /front_camera/image --once --field encoding
+```
+
+检查导航仍未输出到实机：
+
+```bash
+ros2 topic echo /navigation/command_gate/enabled --once
+ros2 topic echo /terrain_explorer/status --once
+ros2 topic echo /terrain_strategy/state --once
+ros2 topic info /terrain_strategy/cmd_move_norm -v
+```
+
+安全状态应为：门控 `false`、探索 `disabled`、策略 `armed=false` 且 `DISARMED`。速度话题应只有
+`/navigation_command_gate` 一个发布者，`/terrain_strategy_switcher` 一个订阅者。
+
+## 5. 当前验证结果
+
+- `m1-autonomy-stack.service`：`active`、`enabled`
+- `LimitMEMLOCK`：4 GiB，已解决 rmw_zenoh SHM 初始化 `ENOMEM`
+- 前后雷达和前后相机话题：均能在 Orin ROS 图中发现
+- `/terrain_map/costmap`：持续发布，400 x 400，0.10 m/格，范围 `[-20, 20) m`
+- 当前机器人位置约 `(-14.38, -0.43, 0.29) m`，在代价地图范围内
+- 日志中的 costmap 越界只发生在首张地图生成前，之后没有持续出现
+- 自主运动：未启动；当前仍为 fail-closed
+
+## 6. 尚需现场完成
+
+1. 标定前相机内参并发布 `/front_camera/camera_info`。
+2. 标定头部相机相对 `base_link` 的 6DoF 外参。
+3. 静止状态下检查 RGB 彩带边界、米制边界点云和雷达点云对齐。
+4. 通过上述检查后，才能把彩带分割/融合节点加入实机启动服务。
+5. 首次自主导航必须有现场急停人员，并先在宽阔、无坡道环境做低速短时验证。

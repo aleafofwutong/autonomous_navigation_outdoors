@@ -118,6 +118,11 @@ It also stops when the 2.5D terrain map ahead is unknown or blocked. Detected
 boundaries are published as `/red_boundary/boundary_cloud` for RViz, with
 intensity 1 for the left and 2 for the right boundary.
 
+While tracking is valid, `minimum_tracking_speed` sets the lowest nonzero
+forward command (default `0.20 m/s`) and `nominal_speed` sets its upper bound.
+Safety stops remain exactly zero; configure
+`0 <= minimum_tracking_speed <= nominal_speed`.
+
 Detection and dry-run command inspection:
 
 ```bash
@@ -153,17 +158,120 @@ The verified gait adapter must stop on a stale velocity stream (recommended
 timeout: no more than 0.5 s). A dead ROS process cannot retract the last UDP or
 hardware command after its communication context has already closed.
 
+### Dual-lidar guard and M1 deployment status
+
+The physical ribbon launch caps forward commands at `0.10 m/s` (both nominal
+and minimum tracking speeds). Its defaults remain `motion_enabled:=false` and
+`/navigation/dry_run/cmd_vel`. With motion explicitly enabled it additionally
+requires fresh front and rear `PointCloud2` clouds at their original timestamps,
+valid TF into `base_footprint`, a current 2.5D terrain map, calibrated camera
+intrinsics/extrinsics, and a live external emergency-stop `Bool` heartbeat
+(`false` means armed; `true` latches stop until node restart). Missing data,
+an obstacle across all in-bounds steering candidates, or a lost heartbeat
+commands zero. The point-cloud check uses the full body rectangle, a 20 cm
+obstacle margin and 4 s of prediction. Local avoidance is attempted *inside*
+the current observed ribbons; it cannot promise passage through every obstacle
+or guarantee a physical stop if the gait controller ignores a zero command.
+For the current stop-before-obstacle task, the physical launch also sets
+`obstacle_standoff_distance=2.0`: distance is measured from the body's front
+to the nearest in-path lidar return, with an additional 0.10 m plus
+`speed * (lidar_timeout + command_delay)` reaction allowance (about 0.20 m
+at 0.10 m/s). Once reached, the node stays stopped until restarted. These
+parameters do not make an uncalibrated sensor measurement reliable.
+
+Read-only M1/Orin checks on 2026-09-16 found real topics
+`/front_camera/image` (`camera_front`), `/front_lidar` (`rslidar_head`),
+`/rear_lidar` (`rslidar_tail`) and `/odom/current_pose`. There is no live
+`CameraInfo` or validated bridge from this package's ROS `/cmd_vel` to the
+M1 high-level SDK. The rear cloud timestamp was about `2165 s` while camera,
+front cloud and odometry were near `178957161x s`: the two lidar timestamps
+are not in one clock domain. The Orin's existing `codex4nav/track_nav_ws`
+uses a `0.40 m` ribbon-height assumption; the operator now estimates the
+physical tape is approximately `0.80 m`, while this package still assumes
+`1.20 m`. The exact measured height and projection have not been validated.
+The existing Orin project marks geometry, boundary enforcement and motion
+unverified. A paired front lidar/camera sample additionally produced apparent
+returns at the body's front edge inconsistent with the camera view; self
+returns and extrinsics must be resolved before trusting the 2 m stop point.
+The M1 `/cmd_vel` topic already has a publisher named `MEB`; it must not be
+treated as a verified, exclusive high-level velocity input. No external
+emergency-stop heartbeat has been verified for this package.
+Therefore **do not set `motion_enabled:=true` or route the dry-run topic to
+`/cmd_vel` on this M1**. Correct rear-cloud time mapping at the source,
+publish rectified front images with matched measured `CameraInfo`, verify
+camera and lidar TF and full-footprint clearance on recorded real data,
+establish a real independent emergency-stop heartbeat and a watchdog-protected
+M1 SDK velocity adapter, and prove the terrain map is live before any guarded
+onsite movement. The default `/cloud_registered` and `/Odometry` terrain
+inputs are *not* the M1 raw lidar/odometry topics.
+
+On 2026-09-17, a supervised 5 s `/remote/cmd_vel` pulse at 0.10 m/s followed
+by 3 s of zero commands produced 0.0 m measured displacement. The subscriber
+for `/remote/cmd_vel` subsequently disappeared; `/cmd_vel` has no subscribers.
+The front `/laser_scan` is in `base_link`: side-wall returns are outside the
+straight body corridor, while repeatable returns around (0.47, 0.05) m appear
+near the robot front. The corrected supervised probe in
+`scripts/m1_bounded_motion_probe.py` checks a rectangular forward corridor.
+Using the vendor SDK **read-only** at `192.168.168.168:8082` showed control
+source APP, machine state Remote, motion state Walk, and both E-stops released.
+The SDK documentation says it cannot take control from the APP. Do not spoof
+the gateway's `/remote/move` publisher or assume another velocity topic is a
+safe substitute. The operator must release APP control before an SDK motion
+adapter can be validated; `scripts/m1_sdk_status_probe.cpp` reports ownership
+without calling `TakeControl` or `Move`.
+
 Useful inspection topics are `/red_boundary/annotated_image`,
 `/red_boundary/debug_image`, `/red_boundary/mask`, `/red_boundary/status`,
 `/red_boundary/tracking_valid`, and `/red_boundary/boundary_cloud`. The two
 annotated-image aliases preserve the source camera header and show the red
 segmentation, white tape-pixel edges, yellow/cyan left/right tracks, green
-metric center path, magenta held-command arc, and frame-local velocity command.
+metric center path, magenta short command rollout, and frame-local velocity
+command. Centerline damping is display-only: control and all swept-footprint
+checks always use the unsmoothed current-frame boundaries, while invalid
+perception still stops immediately.
 For example:
 
 ```bash
 ros2 run rqt_image_view rqt_image_view /red_boundary/annotated_image
 ```
+
+### Ribbon-constrained terrain navigation
+
+`ribbon_terrain_navigation.launch.py` integrates the ribbon perception with
+the existing Smac/MPPI terrain navigation instead of running two competing
+velocity controllers. Valid metric ribbon observations are transformed into
+the map frame and rasterized onto `/terrain_map/ribbon_costmap`; the Nav2 local
+and global costmaps consume that fused map. Nav2's smoothed command is then
+sent to the red-boundary node in `nav2_guard` mode. The guard caps forward
+speed at `0.10 m/s` and publishes zero when the current command would move the
+inflated body outside the observed corridor, the camera or Nav2 command is
+stale, a required transform is missing, the terrain is unsafe, or the front
+point cloud reaches the configured 2 m standoff. Reverse motion is rejected
+because a head camera cannot prove the rear body remains inside the ribbons.
+
+The combined launch remains fail-closed by default:
+
+```bash
+ros2 launch fastlio_terrain_navigation ribbon_terrain_navigation.launch.py \
+  input_cloud_topic:=/cloud_registered \
+  input_odometry_topic:=/Odometry \
+  image_topic:=/front_camera/image \
+  camera_info_topic:=/front_camera/camera_info \
+  front_lidar_topic:=/front_lidar
+```
+
+This publishes only to `/navigation/dry_run/cmd_vel` with
+`motion_enabled:=false` and `camera_pose_verified:=false`. Before enabling
+motion, provide measured camera extrinsics through the launch arguments,
+publish a matching `CameraInfo`, validate front-lidar TF into
+`base_footprint`, and keep a live `/red_boundary/emergency_stop` heartbeat.
+The launch produces ROS `Twist` output; a separate watchdog-protected vendor
+SDK adapter is still required on the physical M1.
+
+After validating the sensor overlays while stationary, autonomous frontier
+goals can be enabled with `exploration:=true`. It is deliberately disabled by
+default, and every exploration command still passes through the same ribbon,
+terrain, lidar, and emergency-stop guard before reaching the output topic.
 
 ### Red-ribbon Gazebo test
 

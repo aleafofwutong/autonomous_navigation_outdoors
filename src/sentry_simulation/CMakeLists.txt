@@ -55,6 +55,7 @@ install(DIRECTORY launch config
 
 install(PROGRAMS
   scripts/generate_room_assets.py
+  scripts/x30_web_control_gateway.py
   DESTINATION lib/${PROJECT_NAME}
 )
 

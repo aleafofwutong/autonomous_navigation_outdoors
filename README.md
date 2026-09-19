@@ -1,6 +1,13 @@
 # Sentry 建图导航工作区
 
-本工作区提供 ROS 2 Humble 下的**建图（mapping）**与**已知地图导航（navigation）**双模式。当前交付以轻量平面运动仿真和三维激光雷达感知形成完整闭环；实机雷达链已接通，但真实底盘驱动和里程计尚未提供，因此不能把本版本当作实机导航安全认证。
+本工作区提供 ROS 2 Humble 下的**建图（mapping）**与**已知地图导航（navigation）**双模式。原有 `sentry_bringup` 路径用于仿真和通用硬件适配；新增的 `fastlio_terrain_navigation` 路径已经部署到 M1/Orin，接入机身双雷达、相机、6DoF 里程计、2.5D 地形图、Nav2 和 SDK 运动策略。实机栈默认关闭探索、速度门控和策略武装，仍不能视为无人值守安全认证。
+
+## M1 实机部署
+
+- [中文节点与操作说明](docs/REAL_ROBOT_NODE_GUIDE_ZH.md)
+- [完整 ROS 2 接口清单](docs/REAL_ROBOT_ROS_NODES.md)
+
+实机统一由 `m1-autonomy-stack.service` 管理，网页状态与急停入口为 `http://100.68.24.27:8081/`。不要在该服务运行时重复启动同名节点。
 
 ## 架构
 
@@ -129,6 +136,17 @@ RViz 默认等待仿真模型和里程计 TF 就绪后再启动，并默认关�
 ros2 launch sentry_gazebo visualize.launch.py \
   gazebo_gui:=true use_rviz:=true max_runtime_sec:=1200
 ```
+
+使用网页控制台联调 Gazebo（独立 ROS 域，不连接实机）：
+
+```bash
+ROS_DOMAIN_ID=77 ROS_LOCALHOST_ONLY=1 ros2 launch sentry_gazebo \
+  web_control_sim.launch.py gazebo_gui:=true websocket_port:=8766
+```
+
+随后打开 `web/x30-control-panel`，在连接设置中选择 WebSocket 并连接
+`ws://127.0.0.1:8766/control`。仿真网关仅监听本机回环地址，速度命令有
+350 ms 看门狗；蹲下、匍匐或急停锁定时不会向 `/cmd_vel` 输出非零速度。
 
 Gazebo 建图并同时显示 RViz：
 
@@ -283,7 +301,7 @@ ros2 run tf2_ros tf2_echo base_link lidar_link
 - **resource guard 主动关闭**：先检查 `df -h`、`df -i`、`free -h` 和 `runtime_logs/`，不要直接降低阈值掩盖资源问题。
 - **需要录包**：只录白名单 topic，设持续时间、文件大小和缓存上限；不要同时录四路图像、原始雷达包和全量点云。
 
-## 实机尚未完成
+## 旧 sentry_bringup 硬件路径尚未完成
 
 - 真实 `/cmd_vel` 底盘执行器与急停；
 - X30 关节状态、步态控制器、足端接触和机身状态估计；

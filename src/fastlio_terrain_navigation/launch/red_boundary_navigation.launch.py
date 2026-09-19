@@ -39,6 +39,22 @@ def generate_launch_description():
         ),
         DeclareLaunchArgument('motion_enabled', default_value='false'),
         DeclareLaunchArgument('use_terrain_guard', default_value='true'),
+        DeclareLaunchArgument('use_lidar_guard', default_value='true'),
+        DeclareLaunchArgument(
+            'front_lidar_topic', default_value='/front_lidar'
+        ),
+        DeclareLaunchArgument('rear_lidar_topic', default_value='/rear_lidar'),
+        DeclareLaunchArgument(
+            'emergency_stop_topic',
+            default_value='/red_boundary/emergency_stop',
+        ),
+        DeclareLaunchArgument(
+            'require_estop_heartbeat', default_value='true'
+        ),
+        DeclareLaunchArgument('nominal_speed', default_value='0.10'),
+        DeclareLaunchArgument(
+            'minimum_tracking_speed', default_value='0.10'
+        ),
         DeclareLaunchArgument('require_camera_info', default_value='true'),
         DeclareLaunchArgument('camera_pose_verified', default_value='false'),
         IncludeLaunchDescription(
@@ -76,6 +92,32 @@ def generate_launch_description():
                     ),
                     'motion_enabled': ParameterValue(
                         LaunchConfiguration('motion_enabled'), value_type=bool
+                    ),
+                    'nominal_speed': ParameterValue(
+                        LaunchConfiguration('nominal_speed'), value_type=float
+                    ),
+                    'minimum_tracking_speed': ParameterValue(
+                        LaunchConfiguration('minimum_tracking_speed'),
+                        value_type=float,
+                    ),
+                    'max_forward_speed': 0.10,
+                    'obstacle_standoff_distance': 2.0,
+                    'front_lidar_topic': LaunchConfiguration(
+                        'front_lidar_topic'
+                    ),
+                    'rear_lidar_topic': LaunchConfiguration(
+                        'rear_lidar_topic'
+                    ),
+                    'emergency_stop_topic': LaunchConfiguration(
+                        'emergency_stop_topic'
+                    ),
+                    'require_estop_heartbeat': ParameterValue(
+                        LaunchConfiguration('require_estop_heartbeat'),
+                        value_type=bool,
+                    ),
+                    'use_lidar_guard': ParameterValue(
+                        LaunchConfiguration('use_lidar_guard'),
+                        value_type=bool,
                     ),
                     'use_terrain_guard': ParameterValue(
                         LaunchConfiguration('use_terrain_guard'),

@@ -34,11 +34,23 @@ constexpr std::array<const char *, kJointCount> kJointNames{
   "HL_HipX_joint", "HL_HipY_joint", "HL_Knee_joint",
   "HR_HipX_joint", "HR_HipY_joint", "HR_Knee_joint"};
 
-constexpr std::array<double, kJointCount> kDefaultPosition{
+constexpr std::array<double, kJointCount> kStandPosition{
   0.0, -0.65, 1.30,
   0.0, -0.65, 1.30,
   0.0, -0.65, 1.30,
   0.0, -0.65, 1.30};
+
+constexpr std::array<double, kJointCount> kCrouchPosition{
+  0.0, -1.05, 1.95,
+  0.0, -1.05, 1.95,
+  0.0, -1.05, 1.95,
+  0.0, -1.05, 1.95};
+
+constexpr std::array<double, kJointCount> kCrawlPosition{
+  0.0, -1.38, 2.40,
+  0.0, -1.38, 2.40,
+  0.0, -1.38, 2.40,
+  0.0, -1.38, 2.40};
 
 constexpr std::array<double, kJointCount> kActionScale{
   0.125, 0.25, 0.25,
@@ -72,6 +84,17 @@ bool finite(double value)
 double normalize_angle(double angle)
 {
   return std::atan2(std::sin(angle), std::cos(angle));
+}
+
+const std::array<double, kJointCount> & posture_position(const std::string & posture)
+{
+  if (posture == "crouch") {
+    return kCrouchPosition;
+  }
+  if (posture == "crawl") {
+    return kCrawlPosition;
+  }
+  return kStandPosition;
 }
 
 }  // namespace
@@ -121,14 +144,17 @@ public:
     }
 
     policy_ = std::make_unique<Lite3Policy>(model_path);
-    previous_command_ = kDefaultPosition;
-    joint_position_ = kDefaultPosition;
+    previous_command_ = kStandPosition;
+    joint_position_ = kStandPosition;
 
     command_publisher_ = create_publisher<std_msgs::msg::Float64MultiArray>(
       "/x30_leg_controller/commands", 10);
     status_publisher_ = create_publisher<std_msgs::msg::String>(
       "/quadruped_controller/status", rclcpp::QoS(1).transient_local());
 
+    posture_subscription_ = create_subscription<std_msgs::msg::String>(
+      "/x30/posture_command", rclcpp::QoS(10),
+      std::bind(&X30PolicyNode::on_posture_command, this, std::placeholders::_1));
     cmd_vel_subscription_ = create_subscription<geometry_msgs::msg::Twist>(
       "/cmd_vel", 10,
       std::bind(&X30PolicyNode::on_cmd_vel, this, std::placeholders::_1));
@@ -152,8 +178,33 @@ public:
   }
 
 private:
+  void on_posture_command(const std_msgs::msg::String::SharedPtr message)
+  {
+    if (message->data != "stand" && message->data != "crouch" && message->data != "crawl") {
+      RCLCPP_WARN(get_logger(), "Ignoring unknown posture command: %s", message->data.c_str());
+      return;
+    }
+    if (message->data == target_posture_) {
+      return;
+    }
+    target_posture_ = message->data;
+    command_.fill(0.0);
+    have_command_ = false;
+    posture_transition_started_ = false;
+    have_control_time_ = false;
+    heading_hold_active_ = false;
+    trot_gait_.reset();
+    last_action_.fill(0.0);
+    set_status(target_posture_ + "_command_received");
+  }
+
   void on_cmd_vel(const geometry_msgs::msg::Twist::SharedPtr message)
   {
+    if (target_posture_ != "stand") {
+      command_.fill(0.0);
+      have_command_ = false;
+      return;
+    }
     command_[0] = std::clamp(message->linear.x, -0.8, 0.8);
     command_[1] = std::clamp(message->linear.y, -0.8, 0.8);
     command_[2] = std::clamp(message->angular.z, -0.8, 0.8);
@@ -239,38 +290,49 @@ private:
   void control_step()
   {
     const auto current = now();
+    const auto & posture_target = posture_position(target_posture_);
     if (!have_joint_state_ || !fresh(joint_stamp_, state_timeout_sec_, current)) {
-      stand_transition_started_ = false;
+      posture_transition_started_ = false;
       have_control_time_ = false;
       heading_hold_active_ = false;
       trot_gait_.reset();
       last_action_.fill(0.0);
-      publish_target(kDefaultPosition);
+      publish_target(posture_target);
       set_status("waiting_for_joint_state");
       return;
     }
 
-    if (!stand_transition_started_ || current < stand_start_time_) {
-      stand_start_position_ = joint_position_;
-      stand_start_time_ = current;
-      stand_transition_started_ = true;
+    if (!posture_transition_started_ || current < posture_transition_start_time_) {
+      posture_start_position_ = joint_position_;
+      posture_transition_start_time_ = current;
+      posture_transition_started_ = true;
       have_control_time_ = false;
       heading_hold_active_ = false;
       trot_gait_.reset();
     }
 
-    const double stand_elapsed = (current - stand_start_time_).seconds();
-    if (stand_elapsed < stand_duration_sec_) {
+    const double posture_elapsed = (current - posture_transition_start_time_).seconds();
+    if (posture_elapsed < stand_duration_sec_) {
       const double progress = stand_duration_sec_ > 0.0 ?
-        std::clamp(stand_elapsed / stand_duration_sec_, 0.0, 1.0) : 1.0;
+        std::clamp(posture_elapsed / stand_duration_sec_, 0.0, 1.0) : 1.0;
       std::array<double, kJointCount> target{};
       for (std::size_t index = 0; index < kJointCount; ++index) {
-        target[index] = stand_start_position_[index] +
-          progress * (kDefaultPosition[index] - stand_start_position_[index]);
+        target[index] = posture_start_position_[index] +
+          progress * (posture_target[index] - posture_start_position_[index]);
       }
       last_action_.fill(0.0);
       publish_target(target);
-      set_status("standing_up");
+      set_status(target_posture_ + "_transition");
+      return;
+    }
+
+    if (target_posture_ != "stand") {
+      have_control_time_ = false;
+      heading_hold_active_ = false;
+      trot_gait_.reset();
+      last_action_.fill(0.0);
+      publish_target(posture_target);
+      set_status(target_posture_ + "_ready");
       return;
     }
 
@@ -279,7 +341,7 @@ private:
       heading_hold_active_ = false;
       trot_gait_.reset();
       last_action_.fill(0.0);
-      publish_target(kDefaultPosition);
+      publish_target(kStandPosition);
       set_status("policy_disabled_safe_stand");
       return;
     }
@@ -290,7 +352,7 @@ private:
       heading_hold_active_ = false;
       trot_gait_.reset();
       last_action_.fill(0.0);
-      publish_target(kDefaultPosition);
+      publish_target(kStandPosition);
       set_status("imu_timeout_safe_stand");
       return;
     }
@@ -307,7 +369,7 @@ private:
     last_control_time_ = current;
     have_control_time_ = true;
 
-    std::array<double, kJointCount> target = kDefaultPosition;
+    std::array<double, kJointCount> target = kStandPosition;
     bool trot_active = false;
     if (control_mode_ != "lite3") {
       double gait_yaw_command = active_command[2];
@@ -330,7 +392,7 @@ private:
 
       target = trot_gait_.step(active_command[0], active_command[1], gait_yaw_command, dt);
       for (std::size_t joint = 0; joint < kJointCount; ++joint) {
-        trot_active = trot_active || std::abs(target[joint] - kDefaultPosition[joint]) > 0.005;
+        trot_active = trot_active || std::abs(target[joint] - kStandPosition[joint]) > 0.005;
       }
       if (!uses_policy) {
         last_action_.fill(0.0);
@@ -343,7 +405,7 @@ private:
       }
       if (!trot_active) {
         last_action_.fill(0.0);
-        publish_target(kDefaultPosition);
+        publish_target(kStandPosition);
         set_status("standing_ready");
         return;
       }
@@ -357,7 +419,7 @@ private:
     }
     for (std::size_t joint = 0; joint < kJointCount; ++joint) {
       observation[9 + joint] = static_cast<float>(
-        joint_position_[joint] - kDefaultPosition[joint]);
+        joint_position_[joint] - kStandPosition[joint]);
       observation[21 + joint] = static_cast<float>(joint_velocity_[joint] * 0.05);
       observation[33 + joint] = static_cast<float>(last_action_[joint]);
     }
@@ -372,7 +434,7 @@ private:
           static_cast<double>(raw_action[joint]), -raw_action_limit_, raw_action_limit_);
         const double policy_offset = kActionScale[joint] * last_action_[joint];
         if (control_mode_ == "lite3") {
-          target[joint] = kDefaultPosition[joint] + policy_offset;
+          target[joint] = kStandPosition[joint] + policy_offset;
         } else {
           target[joint] += policy_residual_scale_ * policy_offset;
         }
@@ -385,7 +447,7 @@ private:
         publish_target(target);
         set_status("policy_error_trot_fallback");
       } else {
-        publish_target(kDefaultPosition);
+        publish_target(kStandPosition);
         set_status("policy_error_safe_stand");
       }
       RCLCPP_ERROR_THROTTLE(
@@ -403,7 +465,7 @@ private:
       const double lower = kJointLower[joint] + joint_limit_margin_;
       const double upper = kJointUpper[joint] - joint_limit_margin_;
       const double safe_target = finite(target[joint]) ?
-        std::clamp(target[joint], lower, upper) : kDefaultPosition[joint];
+        std::clamp(target[joint], lower, upper) : kStandPosition[joint];
       previous_command_[joint] = std::clamp(
         safe_target,
         previous_command_[joint] - max_step,
@@ -460,22 +522,24 @@ private:
   std::array<double, kJointCount> joint_velocity_{};
   std::array<double, kJointCount> last_action_{};
   std::array<double, kJointCount> previous_command_{};
-  std::array<double, kJointCount> stand_start_position_{};
+  std::array<double, kJointCount> posture_start_position_{};
   bool have_command_{false};
   bool have_joint_state_{false};
   bool have_imu_{false};
-  bool stand_transition_started_{false};
+  bool posture_transition_started_{false};
   bool have_control_time_{false};
   bool heading_hold_active_{false};
   rclcpp::Time command_stamp_{0, 0, RCL_ROS_TIME};
   rclcpp::Time joint_stamp_{0, 0, RCL_ROS_TIME};
   rclcpp::Time imu_stamp_{0, 0, RCL_ROS_TIME};
-  rclcpp::Time stand_start_time_{0, 0, RCL_ROS_TIME};
+  rclcpp::Time posture_transition_start_time_{0, 0, RCL_ROS_TIME};
   rclcpp::Time last_control_time_{0, 0, RCL_ROS_TIME};
+  std::string target_posture_{"stand"};
   std::string status_;
 
   rclcpp::Publisher<std_msgs::msg::Float64MultiArray>::SharedPtr command_publisher_;
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr status_publisher_;
+  rclcpp::Subscription<std_msgs::msg::String>::SharedPtr posture_subscription_;
   rclcpp::Subscription<geometry_msgs::msg::Twist>::SharedPtr cmd_vel_subscription_;
   rclcpp::Subscription<sensor_msgs::msg::JointState>::SharedPtr joint_state_subscription_;
   rclcpp::Subscription<sensor_msgs::msg::Imu>::SharedPtr imu_subscription_;

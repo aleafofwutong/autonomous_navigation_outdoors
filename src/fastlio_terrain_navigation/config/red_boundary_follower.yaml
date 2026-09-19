@@ -3,20 +3,29 @@ red_boundary_follower:
     image_topic: /sentry_env_sense/camera_0/image
     camera_info_topic: /sentry_env_sense/camera_0/camera_info
     output_cmd_vel_topic: /navigation/dry_run/cmd_vel
+    # follow: generate centerline commands; nav2_guard: validate Nav2 commands.
+    command_mode: follow
+    input_cmd_vel_topic: /ribbon_navigation/nav_cmd_vel
+    input_cmd_vel_timeout_s: 0.30
     terrain_costmap_topic: /terrain_map/costmap
     odometry_topic: /terrain/odometry_3d
     motion_enabled: false
     use_terrain_guard: true
+    required_lidar_sensors: [front, rear]
     control_rate_hz: 20.0
     image_timeout_s: 0.35
     terrain_timeout_s: 1.0
     required_consecutive_frames: 3
 
     nominal_speed: 0.25
+    # Every nonzero forward command is at least this fast. Unsafe states stop.
+    minimum_tracking_speed: 0.20
     max_angular_speed: 0.80
     lateral_gain: 0.65
     heading_gain: 1.10
     curvature_gain: 0.80
+    # Display-only damping; control always uses the unsmoothed current fit.
+    display_corridor_smoothing_time_constant: 0.12
 
     # Metric boundary and inflated-body checks. Dimensions are metres.
     minimum_metric_confidence: 0.12

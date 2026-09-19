@@ -1,0 +1,569 @@
+"""M1 navigation monitor, guarded autonomy control, and one-way estop."""
+
+import copy
+import math
+import threading
+import time
+from datetime import datetime, timezone
+
+from m1_terrain_strategy_switcher.msg import StrategyState
+from nav_msgs.msg import OccupancyGrid
+from rclpy.node import Node
+from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
+from std_msgs.msg import Bool, String
+from std_srvs.srv import SetBool, Trigger
+
+from .monitor_protocol import validate_message
+
+
+MOTION_NAMES = {
+    0: 'UNKNOWN', 1: 'STAND_UP', 2: 'WALK', 3: 'BALANCE_STAND',
+    4: 'LIE_DOWN', 5: 'CRAWL', 6: 'CRAWL_WALK', 7: 'LOCKED',
+    8: 'CLIMB', 9: 'STAIR', 10: 'SLIM', 11: 'GAIT', 12: 'DSB',
+    13: 'POS_CONTROL', 14: 'SK_WALK', 15: 'SAND',
+}
+TERRAIN_NAMES = {0: 'UNKNOWN', 1: 'FLAT', 2: 'COBBLESTONE', 3: 'STAIR'}
+TRANSITION_FSM = {
+    'STOPPING', 'SETTING_SPEED', 'REQUESTING_POSTURE',
+    'WAITING_POSTURE_ACK', 'WAITING_MOTION_STATUS',
+}
+
+
+def _finite(value):
+    return value if isinstance(value, (int, float)) and math.isfinite(value) else None
+
+
+def serialize_strategy(msg):
+    fsm = getattr(msg, 'fsm_state', None)
+    return {
+        'connected': bool(getattr(msg, 'connected', False)),
+        'control_source': int(getattr(msg, 'control_source', 0) or 0),
+        'machine_status': int(getattr(msg, 'machine_status', 0) or 0),
+        'current_motion_status': MOTION_NAMES.get(
+            getattr(msg, 'current_motion_status', None), 'INVALID'),
+        'speed_level': int(getattr(msg, 'speed_level', 0) or 0),
+        'speed_line_mps': _finite(getattr(msg, 'speed_line_mps', None)),
+        'speed_translation_mps': _finite(
+            getattr(msg, 'speed_translation_mps', None)),
+        'speed_angle_radps': _finite(getattr(msg, 'speed_angle_radps', None)),
+        'desired_primitive': getattr(msg, 'desired_primitive', None),
+        'fsm_state': fsm,
+        'transition_active': fsm in TRANSITION_FSM,
+        'strategy_armed': bool(getattr(msg, 'armed', False)),
+        'dry_run': bool(getattr(msg, 'dry_run', False)),
+        'validated_terrain': TERRAIN_NAMES.get(
+            getattr(msg, 'validated_terrain', None), 'INVALID'),
+        'terrain_confidence': _finite(getattr(msg, 'terrain_confidence', None)),
+        'stair_distance_m': _finite(getattr(msg, 'stair_distance_m', None)),
+        'block_reason': getattr(msg, 'block_reason', None) or None,
+        'status': getattr(msg, 'status', None) or None,
+        'software_estop_ok': bool(getattr(msg, 'software_estop_ok', False)),
+        'hardware_estop_ok': bool(getattr(msg, 'hardware_estop_ok', False)),
+        'robot_state_fresh': bool(getattr(msg, 'robot_state_fresh', False)),
+        'terrain_state_fresh': bool(getattr(msg, 'terrain_state_fresh', False)),
+        'control_ok': bool(getattr(msg, 'control_ok', False)),
+        'fault_latched': bool(getattr(msg, 'fault_latched', False)),
+        'move_reason': getattr(msg, 'move_reason', None) or None,
+        'move_dispatch_requested': bool(
+            getattr(msg, 'move_dispatch_requested', False)),
+        'move_forward_back': _finite(getattr(msg, 'move_forward_back', None)),
+        'move_left_right': _finite(getattr(msg, 'move_left_right', None)),
+        'move_yaw': _finite(getattr(msg, 'move_yaw', None)),
+        'current_move_scale': _finite(getattr(msg, 'current_move_scale', None)),
+    }
+
+
+class MonitorBridge(Node):
+    """Collect status and coordinate guarded real-robot navigation control."""
+
+    def __init__(self, defaults):
+        super().__init__(
+            'm1_navigation_monitor_web',
+            enable_rosout=False,
+            start_parameter_services=False,
+        )
+        self.config = {
+            key: self.declare_parameter(key, value).value
+            for key, value in defaults.items()
+        }
+        c = self.config
+        if not 1 <= c['web.port'] <= 65535:
+            raise ValueError('Invalid web.port')
+        if not c['web.host']:
+            raise ValueError('Empty web.host')
+        for key in ('status.strategy_stale_timeout_s',
+                    'status.exploration_stale_timeout_s',
+                    'status.map_stale_timeout_s'):
+            if not math.isfinite(c[key]) or c[key] <= 0:
+                raise ValueError('Invalid ' + key)
+
+        # Velocity never originates here. A separate fail-closed command gate
+        # is the only adapter between Nav2 and the strategy switcher.
+        for publisher in list(self.publishers):
+            self.destroy_publisher(publisher)
+
+        self.lock = threading.RLock()
+        self.web_clients = set()
+        self.strategy_state = None
+        self.strategy_received = None
+        self.exploration_status = None
+        self.exploration_received = None
+        self.exploration_complete = False
+        self.map_state = None
+        self.map_received = None
+        self.estop_requested = False
+        self.estop_requested_at = None
+        self.strategy_disarm_result = None
+        self.navigation_requested = False
+        self.navigation_state = 'STOPPED'
+        self.navigation_result = 'ready'
+        self.navigation_generation = 0
+        self.navigation_deadline = None
+        self.navigation_errors = []
+        self.command_gate_enabled = False
+        self.command_gate_received = None
+
+        status_qos = QoSProfile(
+            depth=1,
+            reliability=ReliabilityPolicy.RELIABLE,
+            durability=DurabilityPolicy.TRANSIENT_LOCAL,
+        )
+        self.estop_pub = self.create_publisher(
+            Bool, c['ros.soft_estop_topic'], status_qos)
+        self.arm_client = self.create_client(
+            SetBool, c['ros.strategy_arm_service'])
+        self.take_control_client = self.create_client(
+            Trigger, c['ros.strategy_take_control_service'])
+        self.release_control_client = self.create_client(
+            Trigger, c['ros.strategy_release_control_service'])
+        self.explorer_enable_client = self.create_client(
+            SetBool, c['ros.exploration_enable_service'])
+        self.command_gate_client = self.create_client(
+            SetBool, c['ros.command_gate_enable_service'])
+        self.strategy_sub = self.create_subscription(
+            StrategyState,
+            c['ros.strategy_state_topic'],
+            self._receive_strategy,
+            10,
+        )
+        self.exploration_status_sub = self.create_subscription(
+            String,
+            c['ros.exploration_status_topic'],
+            self._receive_exploration_status,
+            status_qos,
+        )
+        self.exploration_complete_sub = self.create_subscription(
+            Bool,
+            c['ros.exploration_complete_topic'],
+            self._receive_exploration_complete,
+            status_qos,
+        )
+        self.map_sub = self.create_subscription(
+            OccupancyGrid,
+            c['ros.costmap_topic'],
+            self._receive_map,
+            status_qos,
+        )
+        self.command_gate_sub = self.create_subscription(
+            Bool,
+            c['ros.command_gate_status_topic'],
+            self._receive_command_gate,
+            status_qos,
+        )
+        self.create_timer(0.1, self._navigation_tick)
+
+    def _receive_strategy(self, msg):
+        try:
+            state = serialize_strategy(msg)
+        except Exception as error:
+            self.get_logger().warning('strategy serialize failed: %r' % error)
+            return
+        with self.lock:
+            self.strategy_state = state
+            self.strategy_received = time.monotonic()
+
+    def _receive_exploration_status(self, msg):
+        with self.lock:
+            self.exploration_status = str(msg.data)
+            self.exploration_received = time.monotonic()
+
+    def _receive_exploration_complete(self, msg):
+        with self.lock:
+            self.exploration_complete = bool(msg.data)
+            self.exploration_received = time.monotonic()
+
+    def _receive_map(self, msg):
+        known = sum(1 for value in msg.data if value >= 0)
+        lethal = sum(1 for value in msg.data if value >= 100)
+        total = len(msg.data)
+        with self.lock:
+            self.map_state = {
+                'frame_id': msg.header.frame_id,
+                'width': int(msg.info.width),
+                'height': int(msg.info.height),
+                'resolution_m': float(msg.info.resolution),
+                'total_cells': total,
+                'known_cells': known,
+                'unknown_cells': max(0, total - known),
+                'lethal_cells': lethal,
+                'known_percent': (100.0 * known / total) if total else 0.0,
+            }
+            self.map_received = time.monotonic()
+
+    def _receive_command_gate(self, msg):
+        with self.lock:
+            self.command_gate_enabled = bool(msg.data)
+            self.command_gate_received = time.monotonic()
+
+    @staticmethod
+    def _fresh_snapshot(value, received, timeout_s, reason):
+        if value is None or received is None:
+            return {'available': False, 'age_s': None, 'state': value,
+                    'reason': reason + '_NEVER_RECEIVED'}
+        age = max(0.0, time.monotonic() - received)
+        return {
+            'available': age <= timeout_s,
+            'age_s': age,
+            'state': copy.deepcopy(value),
+            'reason': '' if age <= timeout_s else reason + '_STALE',
+        }
+
+    def snapshot(self, _client_id):
+        with self.lock:
+            strategy = self._fresh_snapshot(
+                self.strategy_state,
+                self.strategy_received,
+                float(self.config['status.strategy_stale_timeout_s']),
+                'STRATEGY_STATE',
+            )
+            exploration_value = {
+                'status': self.exploration_status,
+                'complete': self.exploration_complete,
+            } if self.exploration_status is not None else None
+            exploration = self._fresh_snapshot(
+                exploration_value,
+                self.exploration_received,
+                float(self.config['status.exploration_stale_timeout_s']),
+                'EXPLORATION_STATE',
+            )
+            terrain_map = self._fresh_snapshot(
+                self.map_state,
+                self.map_received,
+                float(self.config['status.map_stale_timeout_s']),
+                'TERRAIN_MAP',
+            )
+            return {
+                'monitor': {
+                    'server_time': time.monotonic(),
+                    'client_count': len(self.web_clients),
+                    'mode': 'DISPLAY_NAVIGATION_ESTOP',
+                },
+                'strategy': strategy,
+                'exploration': exploration,
+                'terrain_map': terrain_map,
+                'safety': {
+                    'emergency_stop_requested': self.estop_requested,
+                    'emergency_stop_requested_at': self.estop_requested_at,
+                    'publisher_subscribers': self.estop_pub.get_subscription_count(),
+                    'strategy_disarm_result': self.strategy_disarm_result,
+                    'remote_recovery_allowed': False,
+                },
+                'navigation_control': {
+                    'requested': self.navigation_requested,
+                    'state': self.navigation_state,
+                    'result': self.navigation_result,
+                    'command_gate_enabled': self.command_gate_enabled,
+                    'services_ready': self._navigation_services_ready(),
+                },
+                'ros': {
+                    'soft_estop_topic': self.config['ros.soft_estop_topic'],
+                    'strategy_state_topic': self.config['ros.strategy_state_topic'],
+                    'exploration_status_topic': self.config[
+                        'ros.exploration_status_topic'],
+                    'costmap_topic': self.config['ros.costmap_topic'],
+                    'command_gate_status_topic': self.config[
+                        'ros.command_gate_status_topic'],
+                    'command_output_topic': self.config[
+                        'ros.command_output_topic'],
+                },
+            }
+
+    def _navigation_services_ready(self):
+        return all(client.service_is_ready() for client in (
+            self.take_control_client,
+            self.release_control_client,
+            self.arm_client,
+            self.explorer_enable_client,
+            self.command_gate_client,
+        ))
+
+    def _start_block_reason(self):
+        now = time.monotonic()
+        if self.estop_requested:
+            return 'SOFTWARE_ESTOP_LATCHED'
+        if (
+            self.strategy_state is None
+            or self.strategy_received is None
+            or now - self.strategy_received
+            > float(self.config['status.strategy_stale_timeout_s'])
+        ):
+            return 'STRATEGY_STATE_UNAVAILABLE'
+        strategy = self.strategy_state
+        if not strategy['connected']:
+            return 'ROBOT_NOT_CONNECTED'
+        if not strategy['software_estop_ok']:
+            return 'SOFTWARE_ESTOP_ACTIVE'
+        if not strategy['hardware_estop_ok']:
+            return 'HARDWARE_ESTOP_ACTIVE'
+        if strategy['fault_latched']:
+            return 'ROBOT_FAULT_LATCHED'
+        if not strategy['robot_state_fresh']:
+            return 'ROBOT_STATE_STALE'
+        if not strategy['terrain_state_fresh']:
+            return 'TERRAIN_STATE_STALE'
+        if (
+            self.map_state is None
+            or self.map_received is None
+            or now - self.map_received
+            > float(self.config['status.map_stale_timeout_s'])
+            or self.map_state['known_cells'] <= 0
+        ):
+            return 'TERRAIN_MAP_UNAVAILABLE'
+        if not self._navigation_services_ready():
+            return 'NAVIGATION_SERVICE_UNAVAILABLE'
+        return ''
+
+    def _set_navigation_state(self, state, result=None):
+        with self.lock:
+            self.navigation_state = state
+            if result is not None:
+                self.navigation_result = result
+
+    @staticmethod
+    def _service_response(future):
+        try:
+            response = future.result()
+        except Exception as error:
+            return False, str(error)
+        return bool(response.success), str(response.message)
+
+    def _call_set_bool(self, client, value, generation, next_step, label):
+        if not client.service_is_ready():
+            next_step(generation, False, label + '_SERVICE_UNAVAILABLE')
+            return
+        future = client.call_async(SetBool.Request(data=value))
+        future.add_done_callback(lambda done: next_step(
+            generation, *self._service_response(done)))
+
+    def _call_trigger(self, client, generation, next_step, label):
+        if not client.service_is_ready():
+            next_step(generation, False, label + '_SERVICE_UNAVAILABLE')
+            return
+        future = client.call_async(Trigger.Request())
+        future.add_done_callback(lambda done: next_step(
+            generation, *self._service_response(done)))
+
+    def request_navigation(self, enabled, stop_reason=None):
+        if enabled:
+            with self.lock:
+                reason = self._start_block_reason()
+                if reason:
+                    self.navigation_result = reason
+                    return False, reason
+                if self.navigation_requested and self.navigation_state in (
+                        'RUNNING', 'STARTING_TAKE_CONTROL',
+                        'WAITING_FOR_SDK_CONTROL', 'STARTING_EXPLORER',
+                        'STARTING_ARM', 'STARTING_COMMAND_GATE'):
+                    return True, ''
+                self.navigation_generation += 1
+                generation = self.navigation_generation
+                self.navigation_requested = True
+                self.navigation_errors = []
+                self.navigation_state = 'STARTING_TAKE_CONTROL'
+                self.navigation_result = 'requesting SDK control'
+            self._call_trigger(
+                self.take_control_client, generation,
+                self._take_control_done, 'TAKE_CONTROL')
+            return True, ''
+
+        with self.lock:
+            self.navigation_generation += 1
+            generation = self.navigation_generation
+            self.navigation_requested = False
+            self.navigation_errors = []
+            self.navigation_state = 'STOPPING_COMMAND_GATE'
+            self.navigation_result = stop_reason or 'stopping navigation'
+        self._call_set_bool(
+            self.command_gate_client, False, generation,
+            self._stop_gate_done, 'COMMAND_GATE')
+        return True, ''
+
+    def _operation_current(self, generation, requested):
+        with self.lock:
+            return (
+                generation == self.navigation_generation
+                and self.navigation_requested is requested
+            )
+
+    def _take_control_done(self, generation, success, message):
+        if not self._operation_current(generation, True):
+            return
+        if not success:
+            self._start_failed(generation, 'TAKE_CONTROL_FAILED: ' + message)
+            return
+        with self.lock:
+            self.navigation_state = 'WAITING_FOR_SDK_CONTROL'
+            self.navigation_result = message or 'waiting for SDK control'
+            self.navigation_deadline = time.monotonic() + 8.0
+
+    def _navigation_tick(self):
+        with self.lock:
+            if self.navigation_state != 'WAITING_FOR_SDK_CONTROL':
+                return
+            generation = self.navigation_generation
+            control_ready = (
+                self.strategy_state is not None
+                and self.strategy_state['control_source'] == 2
+            )
+            timed_out = (
+                self.navigation_deadline is not None
+                and time.monotonic() >= self.navigation_deadline
+            )
+        if control_ready:
+            self._set_navigation_state(
+                'STARTING_EXPLORER', 'enabling frontier exploration')
+            self._call_set_bool(
+                self.explorer_enable_client, True, generation,
+                self._start_explorer_done, 'EXPLORER')
+        elif timed_out:
+            self._start_failed(generation, 'SDK_CONTROL_TIMEOUT')
+
+    def _start_explorer_done(self, generation, success, message):
+        if not self._operation_current(generation, True):
+            return
+        if not success:
+            self._start_failed(generation, 'EXPLORER_ENABLE_FAILED: ' + message)
+            return
+        self._set_navigation_state('STARTING_ARM', 'arming strategy')
+        self._call_set_bool(
+            self.arm_client, True, generation,
+            self._start_arm_done, 'STRATEGY_ARM')
+
+    def _start_arm_done(self, generation, success, message):
+        if not self._operation_current(generation, True):
+            return
+        if not success:
+            self._start_failed(generation, 'STRATEGY_ARM_FAILED: ' + message)
+            return
+        self._set_navigation_state(
+            'STARTING_COMMAND_GATE', 'connecting Nav2 command output')
+        self._call_set_bool(
+            self.command_gate_client, True, generation,
+            self._start_gate_done, 'COMMAND_GATE')
+
+    def _start_gate_done(self, generation, success, message):
+        if not self._operation_current(generation, True):
+            return
+        if not success:
+            self._start_failed(generation, 'COMMAND_GATE_FAILED: ' + message)
+            return
+        self._set_navigation_state('RUNNING', message or 'navigation running')
+
+    def _start_failed(self, generation, reason):
+        if not self._operation_current(generation, True):
+            return
+        with self.lock:
+            self.navigation_result = reason
+        self.request_navigation(False, stop_reason=reason)
+
+    def _record_stop_error(self, success, message):
+        if not success:
+            with self.lock:
+                self.navigation_errors.append(message)
+
+    def _stop_gate_done(self, generation, success, message):
+        if not self._operation_current(generation, False):
+            return
+        self._record_stop_error(success, 'COMMAND_GATE: ' + message)
+        self._set_navigation_state('STOPPING_EXPLORER')
+        self._call_set_bool(
+            self.explorer_enable_client, False, generation,
+            self._stop_explorer_done, 'EXPLORER')
+
+    def _stop_explorer_done(self, generation, success, message):
+        if not self._operation_current(generation, False):
+            return
+        self._record_stop_error(success, 'EXPLORER: ' + message)
+        self._set_navigation_state('STOPPING_DISARM')
+        self._call_set_bool(
+            self.arm_client, False, generation,
+            self._stop_disarm_done, 'STRATEGY_ARM')
+
+    def _stop_disarm_done(self, generation, success, message):
+        if not self._operation_current(generation, False):
+            return
+        self._record_stop_error(success, 'DISARM: ' + message)
+        self._set_navigation_state('STOPPING_RELEASE_CONTROL')
+        self._call_trigger(
+            self.release_control_client, generation,
+            self._stop_release_done, 'RELEASE_CONTROL')
+
+    def _stop_release_done(self, generation, success, message):
+        if not self._operation_current(generation, False):
+            return
+        self._record_stop_error(success, 'RELEASE_CONTROL: ' + message)
+        with self.lock:
+            if self.navigation_errors:
+                self.navigation_state = 'STOPPED_WITH_ERRORS'
+                self.navigation_result = '; '.join(self.navigation_errors)
+            else:
+                self.navigation_state = 'STOPPED'
+                if self.navigation_result == 'stopping navigation':
+                    self.navigation_result = message or 'navigation stopped'
+
+    def trigger_emergency_stop(self):
+        self.estop_pub.publish(Bool(data=True))
+        self.request_navigation(False, stop_reason='emergency stop requested')
+        requested_at = datetime.now(timezone.utc).isoformat()
+        with self.lock:
+            self.estop_requested = True
+            self.estop_requested_at = requested_at
+            self.strategy_disarm_result = 'REQUESTED'
+
+        if not self.arm_client.service_is_ready():
+            with self.lock:
+                self.strategy_disarm_result = 'SERVICE_UNAVAILABLE'
+            return
+        future = self.arm_client.call_async(SetBool.Request(data=False))
+
+        def record_result(done):
+            try:
+                response = done.result()
+                result = 'DISARMED' if response.success else (
+                    'FAILED: ' + response.message)
+            except Exception as error:
+                result = 'FAILED: ' + str(error)
+            with self.lock:
+                self.strategy_disarm_result = result
+
+        future.add_done_callback(record_result)
+
+    def handle_message(self, _client_id, message):
+        accepted, error, action = validate_message(message)
+        if not accepted:
+            return False, error
+        if action == 'emergency_stop':
+            self.trigger_emergency_stop()
+        elif action == 'start_navigation':
+            return self.request_navigation(True)
+        elif action == 'stop_navigation':
+            return self.request_navigation(False)
+        return True, ''
+
+    def client_connected(self, client_id):
+        with self.lock:
+            self.web_clients.add(client_id)
+
+    def client_disconnected(self, client_id):
+        with self.lock:
+            self.web_clients.discard(client_id)

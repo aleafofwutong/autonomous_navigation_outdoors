@@ -915,6 +915,74 @@ def build_ground_corridor(
     )
 
 
+def smooth_ground_corridor(
+    previous: Optional[GroundCorridor],
+    current: GroundCorridor,
+    current_weight: float,
+) -> GroundCorridor:
+    """Low-pass the guidance centerline without widening current bounds."""
+    if previous is None:
+        return current
+    weight = float(np.clip(current_weight, 0.0, 1.0))
+
+    def center_coefficients(corridor):
+        return (
+            0.5 * (
+                corridor.left.curvature + corridor.right.curvature
+            ),
+            0.5 * (corridor.left.slope + corridor.right.slope),
+            0.5 * (
+                corridor.left.intercept + corridor.right.intercept
+            ),
+        )
+
+    old = center_coefficients(previous)
+    new = center_coefficients(current)
+    curvature, slope, intercept = (
+        (1.0 - weight) * old[index] + weight * new[index]
+        for index in range(3)
+    )
+    half_width = 0.5 * current.minimum_width
+    residual = max(current.left.residual, current.right.residual)
+    left = GroundBoundary(
+        slope=slope,
+        intercept=intercept + half_width,
+        x_min=current.left.x_min,
+        x_max=current.left.x_max,
+        residual=residual,
+        curvature=curvature,
+    )
+    right = GroundBoundary(
+        slope=slope,
+        intercept=intercept - half_width,
+        x_min=current.right.x_min,
+        x_max=current.right.x_max,
+        residual=residual,
+        curvature=curvature,
+    )
+    lookahead = current.lookahead_x
+    center_now = 0.5 * (left.y_at(0.0) + right.y_at(0.0))
+    center_ahead = 0.5 * (
+        left.y_at(lookahead) + right.y_at(lookahead)
+    )
+    center_slope = 0.5 * (
+        left.slope_at(lookahead) + right.slope_at(lookahead)
+    )
+    return GroundCorridor(
+        left=left,
+        right=right,
+        lookahead_x=lookahead,
+        center_offset=float(0.35 * center_now + 0.65 * center_ahead),
+        heading_error=float(math.atan(center_slope)),
+        minimum_width=current.minimum_width,
+        confidence=current.confidence,
+        center_curvature=float(
+            2.0 * curvature
+            / math.pow(1.0 + center_slope * center_slope, 1.5)
+        ),
+    )
+
+
 def _footprint_clearance(
     corridor: GroundCorridor,
     pose_x: float,
@@ -994,6 +1062,45 @@ def command_stays_inside_corridor(
     return True
 
 
+def guard_navigation_command(
+    corridor: Optional[GroundCorridor],
+    linear_x: float,
+    angular_z: float,
+    footprint_front: float = 0.45,
+    footprint_rear: float = 0.45,
+    footprint_half_width: float = 0.36,
+    safety_margin: float = 0.18,
+    prediction_horizon: float = 0.80,
+    max_forward_speed: float = 0.10,
+    max_angular_speed: float = 0.80,
+) -> FollowCommand:
+    """Bound a Nav2 command and reject any predicted ribbon crossing."""
+    if corridor is None:
+        return FollowCommand(0.0, 0.0, False, 'metric_boundaries_invalid')
+    if linear_x < -1e-4:
+        return FollowCommand(0.0, 0.0, False, 'reverse_outside_camera_view')
+    bounded_linear = float(np.clip(linear_x, 0.0, max_forward_speed))
+    bounded_angular = float(np.clip(
+        angular_z, -max_angular_speed, max_angular_speed
+    ))
+    if not command_stays_inside_corridor(
+        corridor,
+        bounded_linear,
+        bounded_angular,
+        footprint_front,
+        footprint_rear,
+        footprint_half_width,
+        safety_margin,
+        prediction_horizon,
+    ):
+        return FollowCommand(
+            0.0, 0.0, False, 'nav2_command_leaves_ribbon_corridor'
+        )
+    return FollowCommand(
+        bounded_linear, bounded_angular, True, 'nav2_ribbon_guard'
+    )
+
+
 def compute_metric_follow_command(
     corridor: Optional[GroundCorridor],
     nominal_speed: float = 0.25,
@@ -1008,6 +1115,7 @@ def compute_metric_follow_command(
     boundary_safety_margin: float = 0.18,
     boundary_slow_clearance: float = 0.35,
     prediction_horizon: float = 0.80,
+    minimum_tracking_speed: float = 0.20,
 ) -> FollowCommand:
     """Follow the metric centerline while keeping the swept body in bounds."""
     if corridor is None:
@@ -1067,6 +1175,10 @@ def compute_metric_follow_command(
         (recovery_angular, 'metric_corridor_recovery'),
         (0.0, 'metric_corridor_recovery'),
     )
+    maximum_speed = max(0.0, nominal_speed)
+    minimum_speed = float(np.clip(
+        minimum_tracking_speed, 0.0, maximum_speed
+    ))
     tried = []
     for angular, reason in angular_candidates:
         if any(abs(angular - previous) < 1e-6 for previous in tried):
@@ -1078,11 +1190,18 @@ def compute_metric_follow_command(
             1.0,
         ))
         speed = (
-            max(0.0, nominal_speed)
+            maximum_speed
             * clearance_scale * steering_scale * curvature_scale
         )
+        tried_speeds = []
         for scale in (1.0, 0.75, 0.50, 0.25):
-            candidate_speed = speed * scale
+            candidate_speed = max(minimum_speed, speed * scale)
+            if any(
+                abs(candidate_speed - previous) < 1e-6
+                for previous in tried_speeds
+            ):
+                continue
+            tried_speeds.append(candidate_speed)
             if command_stays_inside_corridor(
                 corridor,
                 candidate_speed,

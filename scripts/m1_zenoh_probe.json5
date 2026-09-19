@@ -1,0 +1,8 @@
+{
+  mode: "client",
+  connect: { endpoints: ["tcp/192.168.168.100:7447"] },
+  listen: { endpoints: ["tcp/127.0.0.1:0"] },
+  scouting: { multicast: { enabled: false }, gossip: { enabled: false } },
+  transport: { unicast: { qos: { enabled: true } }, shared_memory: { enabled: false } },
+  timestamping: { enabled: { router: true, peer: true, client: true } }
+}

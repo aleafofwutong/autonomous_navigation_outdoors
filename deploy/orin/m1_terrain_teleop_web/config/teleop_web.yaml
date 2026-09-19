@@ -1,0 +1,24 @@
+m1_terrain_teleop_web:
+  ros__parameters:
+    web.host: "0.0.0.0"
+    web.port: 8081
+
+    ros.strategy_state_topic: /terrain_strategy/state
+    ros.strategy_arm_service: /terrain_strategy/arm
+    ros.strategy_take_control_service: /terrain_strategy/take_control
+    ros.strategy_release_control_service: /terrain_strategy/release_control
+    ros.soft_estop_topic: /robot_gateway/safety/soft_estop_cmd
+    ros.exploration_status_topic: /terrain_explorer/status
+    ros.exploration_complete_topic: /terrain_explorer/complete
+    ros.exploration_enable_service: /terrain_explorer/set_enabled
+    ros.costmap_topic: /terrain_map/costmap
+    ros.command_gate_enable_service: /navigation/command_gate/set_enabled
+    ros.command_gate_status_topic: /navigation/command_gate/enabled
+    ros.command_output_topic: /terrain_strategy/cmd_move_norm
+
+    status.strategy_stale_timeout_s: 2.0
+    status.exploration_stale_timeout_s: 3.0
+    status.map_stale_timeout_s: 3.0
+
+    frontend.heartbeat_rate_hz: 2.0
+    frontend.reconnect_max_s: 5.0

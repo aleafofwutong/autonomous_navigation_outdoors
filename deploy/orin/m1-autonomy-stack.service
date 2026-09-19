@@ -1,0 +1,21 @@
+[Unit]
+Description=M1 guarded terrain mapping and autonomous navigation stack
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=nvidia
+WorkingDirectory=/home/nvidia/m1_terrain_calibration_ws
+ExecStartPre=/bin/sleep 8
+ExecStart=/home/nvidia/m1_terrain_calibration_ws/deploy/orin/start_m1_autonomy_stack.sh
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=20
+KillMode=control-group
+# rmw_zenoh pins its SHM provider. systemd's 64 KiB default makes each ROS
+# context fail with ENOMEM even when /dev/shm has plenty of free space.
+LimitMEMLOCK=4G
+
+[Install]
+WantedBy=multi-user.target

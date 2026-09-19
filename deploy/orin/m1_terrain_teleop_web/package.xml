@@ -1,0 +1,13 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>m1_terrain_teleop_web</name><version>0.1.0</version>
+  <description>Guarded M1 autonomy controls, status, and software emergency stop.</description>
+  <maintainer email="keeper@example.com">keeper</maintainer><license>Apache-2.0</license>
+  <buildtool_depend>ament_python</buildtool_depend>
+  <exec_depend>rclpy</exec_depend><exec_depend>nav_msgs</exec_depend>
+  <exec_depend>std_msgs</exec_depend><exec_depend>std_srvs</exec_depend>
+  <exec_depend>m1_terrain_strategy_switcher</exec_depend><exec_depend>ament_index_python</exec_depend>
+  <exec_depend>launch_ros</exec_depend><exec_depend>python3-yaml</exec_depend>
+  <test_depend>python3-pytest</test_depend>
+  <export><build_type>ament_python</build_type></export>
+</package>

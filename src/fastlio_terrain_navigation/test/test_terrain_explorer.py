@@ -1,8 +1,10 @@
 import math
+from types import SimpleNamespace
 
 from nav_msgs.msg import OccupancyGrid
 
 from fastlio_terrain_navigation.terrain_explorer import (
+    TerrainExplorer,
     _map_cell,
     _map_point,
     known_cell_count,
@@ -196,3 +198,48 @@ def test_heading_penalty_prefers_front_facing_frontier():
     x, y = _map_point(grid, row, column)
     assert x > 0.25
     assert abs(math.atan2(y - 0.25, x - 0.25)) < 0.2
+
+
+def test_disabling_explorer_cancels_active_nav2_goal():
+    explorer = TerrainExplorer.__new__(TerrainExplorer)
+    explorer.enabled = True
+    explorer.active_goal = object()
+    explorer.cancel_pending = False
+    canceled = []
+    explorer._cancel_active_goal = canceled.append
+    explorer._publish_status = lambda _status: None
+    response = SimpleNamespace(success=False, message='')
+
+    result = explorer._set_enabled_callback(
+        SimpleNamespace(data=False), response)
+
+    assert result.success is True
+    assert result.message == 'disabled'
+    assert explorer.enabled is False
+    assert canceled == ['disabled']
+
+
+def test_enabling_explorer_resets_completion_and_replans():
+    explorer = TerrainExplorer.__new__(TerrainExplorer)
+    explorer.enabled = False
+    explorer.active_goal = None
+    explorer.cancel_pending = False
+    explorer.no_candidate_cycles = 3
+    explorer.last_plan_time = 5.0
+    explorer.grid = object()
+    complete = []
+    statuses = []
+    explorer._set_complete = complete.append
+    explorer._publish_status = statuses.append
+    response = SimpleNamespace(success=False, message='')
+
+    result = explorer._set_enabled_callback(
+        SimpleNamespace(data=True), response)
+
+    assert result.success is True
+    assert result.message == 'enabled'
+    assert explorer.enabled is True
+    assert explorer.no_candidate_cycles == 0
+    assert explorer.last_plan_time == 0.0
+    assert complete == [False]
+    assert statuses == ['enabled; planning']

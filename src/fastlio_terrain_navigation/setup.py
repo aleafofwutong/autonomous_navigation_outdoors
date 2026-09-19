@@ -40,6 +40,8 @@ setup(
             'gazebo_motion_bridge = fastlio_terrain_navigation.gazebo_motion_bridge:main',
             'bag_lidar_bridge = fastlio_terrain_navigation.bag_lidar_bridge:main',
             'red_boundary_follower = fastlio_terrain_navigation.red_boundary_follower:main',
+            'ribbon_costmap_fuser = fastlio_terrain_navigation.ribbon_costmap_fuser:main',
+            'navigation_command_gate = fastlio_terrain_navigation.navigation_command_gate:main',
         ],
     },
 )

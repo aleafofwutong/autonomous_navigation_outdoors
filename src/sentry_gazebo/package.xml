@@ -25,6 +25,7 @@
   <exec_depend>rviz2</exec_depend>
   <exec_depend>sentry_description</exec_depend>
   <exec_depend>sentry_quadruped_control</exec_depend>
+  <exec_depend>sentry_simulation</exec_depend>
   <exec_depend>tf2_ros</exec_depend>
   <exec_depend>xacro</exec_depend>
 

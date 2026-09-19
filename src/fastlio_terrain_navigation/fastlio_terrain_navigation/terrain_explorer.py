@@ -15,6 +15,7 @@ from rclpy.action import ActionClient
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from std_msgs.msg import Bool, ColorRGBA, String
+from std_srvs.srv import SetBool
 from visualization_msgs.msg import Marker, MarkerArray
 
 
@@ -409,6 +410,7 @@ class TerrainExplorer(Node):
         self.exploration_complete = False
         self.completion_known_cells = 0
         self.last_status = ''
+        self.enabled = bool(self.get_parameter('enabled').value)
 
         self.create_subscription(
             OccupancyGrid,
@@ -436,9 +438,16 @@ class TerrainExplorer(Node):
         self.complete_pub = self.create_publisher(
             Bool, '/terrain_explorer/complete', status_qos
         )
+        self.enable_service = self.create_service(
+            SetBool,
+            '/terrain_explorer/set_enabled',
+            self._set_enabled_callback,
+        )
         self.create_timer(1.0, self._tick)
         self._set_complete(False)
-        self._publish_status('waiting_for_map')
+        self._publish_status(
+            'waiting_for_map' if self.enabled else 'disabled'
+        )
 
     def _costmap_callback(self, message):
         self.grid = message
@@ -480,6 +489,32 @@ class TerrainExplorer(Node):
         self.exploration_complete = complete
         self.complete_pub.publish(Bool(data=complete))
 
+    def _set_enabled_callback(self, request, response):
+        requested = bool(request.data)
+        if requested == self.enabled:
+            response.success = True
+            response.message = 'already_enabled' if requested else 'already_disabled'
+            return response
+
+        self.enabled = requested
+        if requested:
+            self.no_candidate_cycles = 0
+            self.last_plan_time = 0.0
+            self._set_complete(False)
+            self._publish_status(
+                'enabled; waiting_for_map'
+                if self.grid is None else 'enabled; planning'
+            )
+            response.message = 'enabled'
+        else:
+            if self.active_goal is not None and not self.cancel_pending:
+                self._cancel_active_goal('disabled')
+            else:
+                self._publish_status('disabled')
+            response.message = 'disabled'
+        response.success = True
+        return response
+
     def _excluded_points(self) -> List[Exclusion]:
         visited_radius = float(
             self.get_parameter('visited_goal_radius_m').value
@@ -496,7 +531,7 @@ class TerrainExplorer(Node):
         return exclusions
 
     def _tick(self):
-        if not bool(self.get_parameter('enabled').value):
+        if not self.enabled:
             self._publish_status('disabled')
             return
         if self.grid is None:
@@ -684,14 +719,21 @@ class TerrainExplorer(Node):
             self._record_failed_goal(False)
             return
         if not goal_handle.accepted:
-            self._publish_status('frontier goal rejected')
-            self._record_failed_goal(False)
+            if self.enabled:
+                self._publish_status('frontier goal rejected')
+                self._record_failed_goal(False)
+            else:
+                self.goal_target = None
+                self._publish_status('disabled')
             return
         self.active_goal = goal_handle
         self.cancel_pending = False
         self.goal_started = time.monotonic()
         result_future = goal_handle.get_result_async()
         result_future.add_done_callback(self._goal_result_callback)
+        if not self.enabled:
+            self._cancel_active_goal('disabled')
+            return
         self._publish_status('navigating_to_frontier')
 
     def _goal_result_callback(self, future):
@@ -708,7 +750,9 @@ class TerrainExplorer(Node):
             self.get_parameter('min_map_gain_cells').value
         )
         succeeded = status == GoalStatus.STATUS_SUCCEEDED
-        if succeeded and gain >= minimum_gain:
+        if not self.enabled:
+            self._publish_status('disabled')
+        elif succeeded and gain >= minimum_gain:
             if self.goal_target is not None:
                 self.visited_goals.append(self.goal_target)
             self._publish_status(

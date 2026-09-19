@@ -1,6 +1,5 @@
 """Register dual-lidar rosbag data against its recorded 6DoF odometry."""
 
-import numpy as np
 import rclpy
 from nav_msgs.msg import Odometry
 from rclpy.node import Node
@@ -31,6 +30,8 @@ class BagLidarBridge(Node):
         super().__init__('bag_lidar_bridge')
         self.declare_parameter('front_topic', '/front_lidar')
         self.declare_parameter('rear_topic', '/rear_lidar')
+        self.declare_parameter('use_front', True)
+        self.declare_parameter('use_rear', True)
         self.declare_parameter(
             'input_odometry_topic', '/odom/current_pose'
         )
@@ -58,6 +59,7 @@ class BagLidarBridge(Node):
         }
         self.body_translation = None
         self.body_rotation = None
+        self.body_stamp = None
         self.last_cloud_ns = {'front': None, 'rear': None}
         self.min_cloud_period_ns = int(
             float(self.get_parameter('min_cloud_period_s').value) * 1e9
@@ -74,26 +76,38 @@ class BagLidarBridge(Node):
             str(self.get_parameter('output_odometry_topic').value),
             20,
         )
-        self.create_subscription(
-            PointCloud2,
-            str(self.get_parameter('front_topic').value),
-            lambda message: self._cloud_callback('front', message),
-            qos_profile_sensor_data,
-        )
-        self.create_subscription(
-            PointCloud2,
-            str(self.get_parameter('rear_topic').value),
-            lambda message: self._cloud_callback('rear', message),
-            qos_profile_sensor_data,
-        )
+        use_front = bool(self.get_parameter('use_front').value)
+        use_rear = bool(self.get_parameter('use_rear').value)
+        if not use_front and not use_rear:
+            raise ValueError('at least one lidar input must be enabled')
+        self.cloud_subscriptions = []
+        if use_front:
+            self.cloud_subscriptions.append(self.create_subscription(
+                PointCloud2,
+                str(self.get_parameter('front_topic').value),
+                lambda message: self._cloud_callback('front', message),
+                qos_profile_sensor_data,
+            ))
+        if use_rear:
+            self.cloud_subscriptions.append(self.create_subscription(
+                PointCloud2,
+                str(self.get_parameter('rear_topic').value),
+                lambda message: self._cloud_callback('rear', message),
+                qos_profile_sensor_data,
+            ))
         self.create_subscription(
             Odometry,
             str(self.get_parameter('input_odometry_topic').value),
             self._odometry_callback,
             20,
         )
+        active = ', '.join(
+            name for name, enabled in (
+                ('front', use_front), ('rear', use_rear)
+            ) if enabled
+        )
         self.get_logger().info(
-            'Dual-lidar bag bridge ready; output stamps use playback time'
+            '%s lidar registration ready; output stamps use ROS time' % active
         )
 
     def _sensor_transform(self, prefix):
@@ -124,6 +138,10 @@ class BagLidarBridge(Node):
             pose.orientation.y,
             pose.orientation.z,
             pose.orientation.w,
+        )
+        self.body_stamp = (
+            int(message.header.stamp.sec),
+            int(message.header.stamp.nanosec),
         )
         self.odometry_publisher.publish(message)
 
@@ -158,7 +176,13 @@ class BagLidarBridge(Node):
             self.body_translation,
             self.body_rotation,
         )
-        header = Header(stamp=now.to_msg(), frame_id=self.map_frame)
+        # The registered points were transformed with the latest odometry pose,
+        # so they must carry that pose's timestamp. Using wall time here makes
+        # the mapper reject an otherwise valid cloud/pose pair after clock
+        # offsets or sensor transport delay.
+        header = Header(frame_id=self.map_frame)
+        header.stamp.sec = self.body_stamp[0]
+        header.stamp.nanosec = self.body_stamp[1]
         self.cloud_publisher.publish(make_xyzi_cloud(header, registered))
 
 
@@ -173,4 +197,3 @@ def main(args=None):
         node.destroy_node()
         if rclpy.ok():
             rclpy.shutdown()
-

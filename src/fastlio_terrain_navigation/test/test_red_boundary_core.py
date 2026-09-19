@@ -15,10 +15,12 @@ from fastlio_terrain_navigation.red_boundary_core import (
     compute_metric_follow_command,
     detect_red_boundaries,
     extract_metric_boundary_points,
+    guard_navigation_command,
     project_base_points_to_pixels,
     project_pixels_to_ribbon_ground,
     red_mask_bgr,
     sample_unicycle_trajectory,
+    smooth_ground_corridor,
     terrain_corridor_is_clear,
     transform_planar_ground_points,
 )
@@ -209,6 +211,59 @@ def test_unicycle_samples_match_straight_and_turning_motion():
     )
 
 
+def test_nav2_guard_clamps_forward_speed_inside_corridor():
+    command = guard_navigation_command(
+        straight_ground_corridor(), 0.5, 0.05, max_forward_speed=0.10
+    )
+
+    assert command.safe
+    assert command.reason == 'nav2_ribbon_guard'
+    assert command.linear_x == 0.10
+    assert command.angular_z == 0.05
+
+
+def test_nav2_guard_rejects_reverse_and_boundary_crossing():
+    corridor = straight_ground_corridor(left_y=0.65, right_y=-0.65)
+
+    reverse = guard_navigation_command(corridor, -0.05, 0.0)
+    crossing = guard_navigation_command(
+        corridor, 0.10, 0.8, prediction_horizon=2.0
+    )
+
+    assert not reverse.safe
+    assert reverse.reason == 'reverse_outside_camera_view'
+    assert not crossing.safe
+    assert crossing.reason == 'nav2_command_leaves_ribbon_corridor'
+
+
+def test_corridor_smoothing_damps_centerline_without_widening_lane():
+    previous = straight_ground_corridor(left_y=0.6, right_y=-1.4)
+    current = straight_ground_corridor(left_y=1.4, right_y=-0.6)
+    current = GroundCorridor(
+        left=current.left,
+        right=current.right,
+        lookahead_x=current.lookahead_x,
+        center_offset=current.center_offset,
+        heading_error=current.heading_error,
+        minimum_width=1.6,
+        confidence=0.72,
+    )
+
+    smoothed = smooth_ground_corridor(previous, current, 0.25)
+
+    center_at_robot = 0.5 * (
+        smoothed.left.y_at(0.0) + smoothed.right.y_at(0.0)
+    )
+    assert math.isclose(center_at_robot, -0.2, abs_tol=1e-6)
+    assert math.isclose(
+        smoothed.left.y_at(0.0) - smoothed.right.y_at(0.0),
+        1.6,
+        abs_tol=1e-6,
+    )
+    assert smoothed.minimum_width == current.minimum_width
+    assert smoothed.confidence == current.confidence
+
+
 def test_planar_ground_point_transform_round_trip():
     local = np.array(((1.2, -0.7, 0.0), (-0.4, 0.9, 0.0)))
     pose = (3.0, -2.0, math.radians(35.0))
@@ -285,6 +340,20 @@ def test_metric_controller_stops_before_inflated_body_reaches_tape():
     assert command.reason == 'boundary_clearance_stop'
     assert command.linear_x == 0.0
     assert command.angular_z == 0.0
+
+
+def test_metric_controller_keeps_safe_motion_above_minimum_speed():
+    corridor = straight_ground_corridor()
+
+    command = compute_metric_follow_command(
+        corridor,
+        nominal_speed=0.30,
+        minimum_tracking_speed=0.20,
+        boundary_slow_clearance=10.0,
+    )
+
+    assert command.safe
+    assert math.isclose(command.linear_x, 0.20, abs_tol=1e-9)
 
 
 def test_predictive_sweep_rejects_command_that_would_cross_boundary():
