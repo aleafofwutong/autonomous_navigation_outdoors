@@ -183,14 +183,14 @@ TEST_F(SupervisorTest, InitialHealthyUnknownHoldsWalkAndDispatchesCautiously) {
   auto state = supervisor->Snapshot(At(0.1));
   EXPECT_EQ(state.supervisor_state, SupervisorState::kActiveWalk);
   EXPECT_EQ(state.target_primitive, Primitive::kWalk);
-  EXPECT_FLOAT_EQ(state.active_move_scale, 0.20F);
+  EXPECT_FLOAT_EQ(state.active_move_scale, 0.60F);
   EXPECT_EQ(sdk.stand_up_calls, 0);
   EXPECT_EQ(sdk.stair_calls, 0);
 
   supervisor->UpdateMoveCommand({0.0F, 0.5F, 0.0F}, At(0.2));
   supervisor->MoveTick(At(0.21));
   ASSERT_EQ(sdk.NonzeroMoveCount(), 1U);
-  EXPECT_FLOAT_EQ(sdk.LastMove().forward_back, 0.10F);
+  EXPECT_FLOAT_EQ(sdk.LastMove().forward_back, 0.30F);
 }
 
 TEST_F(SupervisorTest, InitialHealthyUnknownHoldsStairWithoutPostureCommand) {
@@ -200,7 +200,7 @@ TEST_F(SupervisorTest, InitialHealthyUnknownHoldsStairWithoutPostureCommand) {
   const auto state = supervisor->Snapshot(At(0.1));
   EXPECT_EQ(state.supervisor_state, SupervisorState::kActiveStair);
   EXPECT_EQ(state.target_primitive, Primitive::kStair);
-  EXPECT_FLOAT_EQ(state.active_move_scale, 0.20F);
+  EXPECT_FLOAT_EQ(state.active_move_scale, 0.60F);
   EXPECT_EQ(sdk.stand_up_calls, 0);
   EXPECT_EQ(sdk.stair_calls, 0);
 }
@@ -396,7 +396,7 @@ TEST_F(SupervisorTest, UnknownDuringWalkHoldsWalk) {
   EXPECT_EQ(sdk.stair_calls, 0);
   supervisor->UpdateTerrain(TerrainMsg(Terrain::kUnknown, 0.0F, NAN), At(3.1));
   supervisor->Tick(At(3.7));
-  EXPECT_FLOAT_EQ(supervisor->Snapshot(At(3.7)).active_move_scale, 0.20F);
+  EXPECT_FLOAT_EQ(supervisor->Snapshot(At(3.7)).active_move_scale, 0.60F);
 }
 
 // 16. Terrain stale -> zero Move + HOLD primitive, no auto StandUp.
@@ -474,7 +474,7 @@ TEST_F(SupervisorTest, StaleCommandBecomesZero) {
   ArmWithRobot();
   supervisor->UpdateMoveCommand({0.0F, 1.0F, 0.0F}, At(0.6));
   supervisor->MoveTick(At(0.7));
-  ASSERT_FLOAT_EQ(sdk.LastMove().forward_back, 0.40F);
+  ASSERT_FLOAT_EQ(sdk.LastMove().forward_back, 0.60F);
   supervisor->MoveTick(At(1.0));  // older than 0.3 s command timeout
   EXPECT_FLOAT_EQ(sdk.LastMove().forward_back, 0.0F);
 }
@@ -502,7 +502,7 @@ TEST_F(SupervisorTest, CobblestoneKeepsWalkAndReducesScale) {
   EXPECT_EQ(sdk.stair_calls, 0);
   supervisor->UpdateTerrain(TerrainMsg(Terrain::kFlat), At(2.0));
   supervisor->Tick(At(2.6));
-  EXPECT_FLOAT_EQ(supervisor->Snapshot(At(2.6)).active_move_scale, 0.40F);
+  EXPECT_FLOAT_EQ(supervisor->Snapshot(At(2.6)).active_move_scale, 0.60F);
 }
 
 // 24. dry_run=true -> absolutely zero vendor command calls.

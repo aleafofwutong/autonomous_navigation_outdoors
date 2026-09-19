@@ -29,6 +29,7 @@ from .terrain_mapping_core import (
     ElevationGrid,
     LETHAL_COST,
     TerrainLimits,
+    adaptive_radius_outlier_filter,
     geometry_filter,
     quaternion_rotation_matrix,
     voxel_downsample,
@@ -64,6 +65,9 @@ class TerrainMapper(Node):
         self.declare_parameter('origin_x', -20.0)
         self.declare_parameter('origin_y', -20.0)
         self.declare_parameter('voxel_leaf_size', 0.08)
+        self.declare_parameter('outlier_min_neighbors', 2)
+        self.declare_parameter('outlier_base_radius', 0.10)
+        self.declare_parameter('outlier_range_ratio', 0.015)
         self.declare_parameter('min_range', 0.35)
         self.declare_parameter('max_range', 12.0)
         self.declare_parameter('min_relative_z', -2.0)
@@ -349,10 +353,17 @@ class TerrainMapper(Node):
             filtered,
             float(self.get_parameter('voxel_leaf_size').value),
         )
-        self.downsampled_pub.publish(make_xyzi_cloud(header, sampled))
+        denoised = adaptive_radius_outlier_filter(
+            sampled,
+            sensor_position,
+            int(self.get_parameter('outlier_min_neighbors').value),
+            float(self.get_parameter('outlier_base_radius').value),
+            float(self.get_parameter('outlier_range_ratio').value),
+        )
+        self.downsampled_pub.publish(make_xyzi_cloud(header, denoised))
         touched = 0
-        if sampled.size:
-            touched = self.grid.update(sampled, recompute=False)
+        if denoised.size:
+            touched = self.grid.update(denoised, recompute=False)
         # The body/self-filter region is intentionally unobserved. Fill only
         # the currently occupied footprint so it cannot become a false cliff.
         repaired = self.grid.fill_robot_footprint(

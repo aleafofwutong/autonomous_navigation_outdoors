@@ -7,6 +7,7 @@ from fastlio_terrain_navigation.terrain_explorer import (
     TerrainExplorer,
     _map_cell,
     _map_point,
+    exclude_frontier_candidates,
     known_cell_count,
     point_is_traversable,
     safe_frontier_candidates,
@@ -144,6 +145,21 @@ def test_frontier_exclusion_prevents_immediate_retry():
     assert filtered == []
 
 
+def test_goal_history_exclusion_reuses_ranked_frontiers():
+    grid = make_grid([[0] * 5 for _ in range(5)])
+    candidates = [
+        (10.0, -1.0, 1, 1),
+        (8.0, -2.0, 3, 3),
+    ]
+    x, y = _map_point(grid, 1, 1)
+
+    filtered = exclude_frontier_candidates(
+        grid, candidates, [(x, y, 0.11)]
+    )
+
+    assert filtered == [candidates[1]]
+
+
 def test_obstacle_clearance_and_active_goal_recheck():
     values = [[-1] * 15 for _ in range(15)]
     for row in range(2, 13):
@@ -227,6 +243,8 @@ def test_enabling_explorer_resets_completion_and_replans():
     explorer.no_candidate_cycles = 3
     explorer.last_plan_time = 5.0
     explorer.grid = object()
+    explorer.visited_goals = [(1.0, 2.0)]
+    explorer.failed_goals = [(3.0, 4.0, 5.0)]
     complete = []
     statuses = []
     explorer._set_complete = complete.append
@@ -241,6 +259,8 @@ def test_enabling_explorer_resets_completion_and_replans():
     assert explorer.enabled is True
     assert explorer.no_candidate_cycles == 0
     assert explorer.last_plan_time == 0.0
+    assert explorer.visited_goals == []
+    assert explorer.failed_goals == []
     assert complete == [False]
     assert statuses == ['enabled; planning']
 
@@ -256,6 +276,18 @@ def test_status_heartbeat_republishes_last_state():
     explorer._publish_status_heartbeat()
 
     assert published == ['navigating_to_frontier']
+
+
+def test_costmap_cell_growth_does_not_toggle_completed_state():
+    explorer = TerrainExplorer.__new__(TerrainExplorer)
+    explorer.exploration_complete = True
+    explorer.completion_known_cells = 4
+    expanded = make_grid([[0, 0, 0], [0, 0, -1]])
+
+    explorer._costmap_callback(expanded)
+
+    assert explorer.grid is expanded
+    assert explorer.exploration_complete is True
 
 
 def test_bootstrap_scan_rotates_in_place_when_no_safe_frontier_exists():
@@ -301,3 +333,81 @@ def test_bootstrap_scan_stops_after_bounded_number_of_turns():
     )
 
     assert not explorer._try_bootstrap_scan()
+
+
+def test_failed_frontier_waits_for_cooldown_without_counting_completion():
+    explorer = TerrainExplorer.__new__(TerrainExplorer)
+    values = {
+        'minimum_known_cells': 4,
+        'completion_confirmations': 2,
+        'failed_goal_cooldown_s': 45.0,
+    }
+    explorer.grid = make_grid([
+        [0, 0, 0],
+        [0, 0, -1],
+        [0, 0, 0],
+    ])
+    explorer.failed_goals = [(0.0, 0.0, 10.0)]
+    explorer.no_candidate_cycles = 1
+    explorer.get_parameter = lambda name: SimpleNamespace(
+        value=values[name]
+    )
+    explorer._try_bootstrap_scan = lambda: False
+    statuses = []
+    completed = []
+    explorer._publish_status = statuses.append
+    explorer._set_complete = completed.append
+
+    explorer._handle_no_candidates('failed', now=20.0)
+
+    assert explorer.no_candidate_cycles == 0
+    assert completed == []
+    assert statuses == [
+        'reachable frontier cooling down after failure (35 s)'
+    ]
+
+
+def test_failed_frontier_exclusion_expires_after_cooldown():
+    explorer = TerrainExplorer.__new__(TerrainExplorer)
+    explorer.failed_goals = [(1.0, 2.0, 10.0)]
+    values = {
+        'failed_goal_radius_m': 1.75,
+        'failed_goal_cooldown_s': 45.0,
+    }
+    explorer.get_parameter = lambda name: SimpleNamespace(
+        value=values[name]
+    )
+
+    assert explorer._failed_exclusions(20.0) == [(1.0, 2.0, 1.75)]
+    assert explorer._failed_exclusions(55.0) == []
+
+
+def test_only_visited_frontiers_contribute_to_completion_confirmation():
+    explorer = TerrainExplorer.__new__(TerrainExplorer)
+    values = {
+        'minimum_known_cells': 4,
+        'completion_confirmations': 2,
+    }
+    explorer.grid = make_grid([
+        [0, 0, 0],
+        [0, 0, -1],
+        [0, 0, 0],
+    ])
+    explorer.no_candidate_cycles = 0
+    explorer.get_parameter = lambda name: SimpleNamespace(
+        value=values[name]
+    )
+    explorer._try_bootstrap_scan = lambda: False
+    statuses = []
+    completed = []
+    explorer._publish_status = statuses.append
+    explorer._set_complete = completed.append
+
+    explorer._handle_no_candidates('visited', now=20.0)
+    explorer._handle_no_candidates('visited', now=21.0)
+
+    assert explorer.no_candidate_cycles == 2
+    assert explorer.completion_known_cells == 8
+    assert completed == [True]
+    assert statuses[-2] == 'no unvisited reachable frontier (2/2)'
+    assert statuses[-1] == 'exploration complete: 8 terrain cells observed'

@@ -71,7 +71,7 @@ STAIR_EXIT_DEBOUNCING → (同样停车/确认序列) → ACTIVE_WALK
 
 > **注意：该 topic 是归一化 SDK 比例命令，不是 SI 速度。Twist 在这里不表示 m/s 或 rad/s。**
 
-Move 比例（`move_scale`）：FLAT 0.40 / COBBLESTONE 0.20 / STAIR 0.15。厂商没有承诺归一化输入与实际 m/s 严格线性，`move_scale` 只是归一化命令缩放，不能解释成目标速度。MoveArbiter 独立 20 Hz 循环执行 watchdog：上游命令超过 0.30s 未更新、terrain 过期（0.50s）、health 不健康、失去控制权、急停、故障、姿态不匹配或切换过程中，期望命令一律归零。厂商最后一条 Move 约维持 1 秒，20 Hz 周期发送可持续覆盖。
+Move 比例（`move_scale`）：FLAT 0.60 / COBBLESTONE 0.20 / STAIR 0.15 / UNKNOWN 0.60。UNKNOWN 仍保持当前姿态，0.60 仅避免将 Nav2 的低速命令再次压缩到无法通过进展检查的量级。厂商没有承诺归一化输入与实际 m/s 严格线性，`move_scale` 只是归一化命令缩放，不能解释成目标速度。MoveArbiter 独立 20 Hz 循环执行 watchdog：上游命令超过 0.30s 未更新、terrain 过期（0.50s）、health 不健康、失去控制权、急停、故障、姿态不匹配或切换过程中，期望命令一律归零。厂商最后一条 Move 约维持 1 秒，20 Hz 周期发送可持续覆盖。
 
 ## 安全门禁
 

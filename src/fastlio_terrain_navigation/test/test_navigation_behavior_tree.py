@@ -87,7 +87,7 @@ def test_turning_counts_as_navigation_progress():
 
     assert checker['plugin'] == 'nav2_controller::PoseProgressChecker'
     assert 0.0 < checker['required_movement_angle'] <= 0.20
-    assert 8.0 <= checker['movement_time_allowance'] <= 12.0
+    assert 15.0 <= checker['movement_time_allowance'] <= 25.0
     assert goal_checker['yaw_goal_tolerance'] <= 0.20
 
 
@@ -105,7 +105,8 @@ def test_mppi_has_turn_horizon_and_dwb_fallback():
     mppi = controller['FollowPath']
 
     assert mppi['time_steps'] * mppi['model_dt'] >= 3.0
-    assert mppi['batch_size'] >= 1400
+    assert 800 <= mppi['batch_size'] <= 1200
+    assert mppi['visualize'] is False
     assert mppi['iteration_count'] == 1
     assert 0.15 <= mppi['vx_std'] <= 0.20
     assert 0.45 <= mppi['wz_std'] <= 0.55

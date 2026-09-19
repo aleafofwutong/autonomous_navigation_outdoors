@@ -33,12 +33,12 @@ struct TerrainPolicyConfig {
   double stair_exit_debounce_s{1.50};
   double stale_timeout_s{0.50};
   double stair_trigger_distance_m{1.00};
-  double flat_scale{0.40};
+  double flat_scale{0.60};
   double cobblestone_scale{0.20};
   double stair_scale{0.15};
   // UNKNOWN (validated, fresh, HEALTHY) holds the posture but still allows
   // cautious motion; 0.0 would freeze the robot whenever perception flaps.
-  double unknown_scale{0.20};
+  double unknown_scale{0.60};
 };
 
 // Two-primitive policy: WALK <-> STAIR with hysteresis.

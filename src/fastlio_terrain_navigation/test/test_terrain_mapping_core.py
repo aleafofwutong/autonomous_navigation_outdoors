@@ -6,6 +6,7 @@ from fastlio_terrain_navigation.terrain_mapping_core import (
     ElevationGrid,
     LETHAL_COST,
     TerrainLimits,
+    adaptive_radius_outlier_filter,
     geometry_filter,
     quaternion_rotation_matrix,
     voxel_downsample,
@@ -291,6 +292,79 @@ def test_voxel_downsample_returns_centroid():
 
     assert result.shape == (2, 3)
     assert np.any(np.all(np.isclose(result, [0.02, 0.02, 0.02]), axis=1))
+
+
+def test_adaptive_outlier_filter_removes_isolated_return():
+    points = np.array([
+        [1.00, 0.00, 0.00],
+        [1.04, 0.00, 0.00],
+        [1.08, 0.00, 0.00],
+        [3.00, 3.00, 1.00],
+    ], dtype=np.float32)
+
+    result = adaptive_radius_outlier_filter(
+        points,
+        sensor_position=np.zeros(3),
+        min_neighbors=2,
+        base_radius=0.10,
+        range_ratio=0.015,
+    )
+
+    assert result.shape == (3, 3)
+    assert not np.any(np.all(np.isclose(result, points[-1]), axis=1))
+
+
+def test_adaptive_outlier_filter_keeps_sparse_far_surface():
+    points = np.array([
+        [10.0, -0.24, 0.0],
+        [10.0, -0.12, 0.0],
+        [10.0, 0.00, 0.0],
+        [10.0, 0.12, 0.0],
+        [10.0, 0.24, 0.0],
+    ], dtype=np.float32)
+
+    result = adaptive_radius_outlier_filter(
+        points,
+        sensor_position=np.zeros(3),
+        min_neighbors=2,
+        base_radius=0.10,
+        range_ratio=0.015,
+    )
+    fixed_radius = adaptive_radius_outlier_filter(
+        points,
+        sensor_position=np.zeros(3),
+        min_neighbors=2,
+        base_radius=0.10,
+        range_ratio=0.0,
+    )
+
+    np.testing.assert_allclose(result, points)
+    assert fixed_radius.size == 0
+
+
+def test_inferred_footprint_meets_configured_cell_support():
+    grid = ElevationGrid(
+        resolution=0.1,
+        width=31,
+        height=31,
+        origin_x=0.0,
+        origin_y=0.0,
+        limits=TerrainLimits(min_points_per_cell=2),
+    )
+    center = 1.55
+    x, y = grid.cell_centers()
+    distance = np.hypot(x - center, y - center)
+    measured_ring = (distance >= 1.15) & (distance <= 1.50)
+    grid.elevation[measured_ring] = 0.0
+    grid.minimum[measured_ring] = 0.0
+    grid.maximum[measured_ring] = 0.0
+    grid.point_count[measured_ring] = 2
+
+    grid.fill_robot_footprint(center, center, 0.50, sample_radius=1.50)
+
+    row, column = grid.world_to_cell(center, center)
+    assert grid.known[row, column]
+    assert grid.point_count[row, column] == 2
 
 
 def test_geometry_filter_removes_body_and_range_returns():

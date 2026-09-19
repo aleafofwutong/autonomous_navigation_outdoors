@@ -177,10 +177,10 @@ class StrategyNode final : public rclcpp::Node {
     c.terrain.stale_timeout_s = declare_parameter<double>("input.terrain_timeout_s", 0.50);
     c.terrain.stair_trigger_distance_m =
         declare_parameter<double>("stair_entry.trigger_distance_m", 1.00);
-    c.terrain.flat_scale = declare_parameter<double>("move_scale.flat", 0.40);
+    c.terrain.flat_scale = declare_parameter<double>("move_scale.flat", 0.60);
     c.terrain.cobblestone_scale = declare_parameter<double>("move_scale.cobblestone", 0.20);
     c.terrain.stair_scale = declare_parameter<double>("move_scale.stair", 0.15);
-    c.terrain.unknown_scale = declare_parameter<double>("move_scale.unknown", 0.20);
+    c.terrain.unknown_scale = declare_parameter<double>("move_scale.unknown", 0.60);
     c.enforce_speed_level = declare_parameter<bool>("speed.enforce_level", true);
     c.required_speed_level = SpeedLevelFromName(
         declare_parameter<std::string>("speed.required_level", "SLOW"));

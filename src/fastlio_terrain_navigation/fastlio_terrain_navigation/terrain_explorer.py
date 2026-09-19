@@ -31,6 +31,7 @@ NEIGHBORS = (
 )
 Candidate = Tuple[float, float, int, int]
 Exclusion = Tuple[float, float, float]
+TimedPoint = Tuple[float, float, float]
 
 
 def _map_cell(
@@ -323,6 +324,27 @@ def safe_frontier_candidates(
     return candidates
 
 
+def exclude_frontier_candidates(
+    grid: OccupancyGrid,
+    candidates: Sequence[Candidate],
+    excluded_points: Sequence[Exclusion],
+) -> List[Candidate]:
+    """Apply goal-history exclusions without rebuilding distance fields."""
+    if not excluded_points:
+        return list(candidates)
+    accepted = []
+    for candidate in candidates:
+        _score, _distance, row, column = candidate
+        x, y = _map_point(grid, row, column)
+        if any(
+            math.hypot(x - excluded_x, y - excluded_y) < radius
+            for excluded_x, excluded_y, radius in excluded_points
+        ):
+            continue
+        accepted.append(candidate)
+    return accepted
+
+
 def point_is_traversable(
     grid: OccupancyGrid,
     x: float,
@@ -375,6 +397,7 @@ class TerrainExplorer(Node):
         self.declare_parameter('visited_goal_radius_m', 0.90)
         self.declare_parameter('failed_goal_radius_m', 1.75)
         self.declare_parameter('stagnant_goal_radius_m', 2.50)
+        self.declare_parameter('failed_goal_cooldown_s', 45.0)
         self.declare_parameter('min_map_gain_cells', 25)
         self.declare_parameter('minimum_known_cells', 100)
         self.declare_parameter('completion_confirmations', 5)
@@ -382,6 +405,7 @@ class TerrainExplorer(Node):
         self.declare_parameter('bootstrap_scan_enabled', True)
         self.declare_parameter('bootstrap_scan_yaw_step_rad', math.pi / 2.0)
         self.declare_parameter('bootstrap_scan_max_turns', 4)
+        self.declare_parameter('completion_recheck_period_s', 10.0)
         self.declare_parameter('enabled', True)
 
         map_qos = QoSProfile(
@@ -409,7 +433,7 @@ class TerrainExplorer(Node):
         self.goal_known_start = 0
         self.last_plan_time = 0.0
         self.visited_goals: List[Tuple[float, float]] = []
-        self.failed_goals: List[Tuple[float, float]] = []
+        self.failed_goals: List[TimedPoint] = []
         self.no_candidate_cycles = 0
         self.bootstrap_scan_attempts = 0
         self.exploration_complete = False
@@ -456,15 +480,6 @@ class TerrainExplorer(Node):
 
     def _costmap_callback(self, message):
         self.grid = message
-        current_known = known_cell_count(message)
-        minimum_gain = int(self.get_parameter('min_map_gain_cells').value)
-        if (
-            self.exploration_complete
-            and current_known >= self.completion_known_cells + minimum_gain
-        ):
-            self.no_candidate_cycles = 0
-            self._set_complete(False)
-            self._publish_status('map_expanded; resuming')
 
     def _odometry_callback(self, message):
         pose = message.pose.pose
@@ -509,6 +524,8 @@ class TerrainExplorer(Node):
         if requested:
             self.no_candidate_cycles = 0
             self.bootstrap_scan_attempts = 0
+            self.visited_goals.clear()
+            self.failed_goals.clear()
             self.last_plan_time = 0.0
             self._set_complete(False)
             self._publish_status(
@@ -525,20 +542,37 @@ class TerrainExplorer(Node):
         response.success = True
         return response
 
-    def _excluded_points(self) -> List[Exclusion]:
+    def _visited_exclusions(self) -> List[Exclusion]:
         visited_radius = float(
             self.get_parameter('visited_goal_radius_m').value
         )
+        return [
+            (x, y, visited_radius) for x, y in self.visited_goals
+        ]
+
+    def _failed_exclusions(self, now: float) -> List[Exclusion]:
         failed_radius = float(
             self.get_parameter('failed_goal_radius_m').value
         )
-        exclusions = [
-            (x, y, visited_radius) for x, y in self.visited_goals
-        ]
-        exclusions.extend(
-            (x, y, failed_radius) for x, y in self.failed_goals
+        cooldown = float(
+            self.get_parameter('failed_goal_cooldown_s').value
         )
-        return exclusions
+        return [
+            (x, y, failed_radius)
+            for x, y, failed_at in self.failed_goals
+            if now - failed_at < cooldown
+        ]
+
+    def _failure_retry_seconds(self, now: float) -> float:
+        cooldown = float(
+            self.get_parameter('failed_goal_cooldown_s').value
+        )
+        active = [
+            failed_at + cooldown - now
+            for _x, _y, failed_at in self.failed_goals
+            if failed_at + cooldown > now
+        ]
+        return max(0.0, min(active)) if active else 0.0
 
     def _tick(self):
         # The web monitor treats this state as a heartbeat. Keep publishing
@@ -570,15 +604,15 @@ class TerrainExplorer(Node):
         if self.active_goal is not None:
             self._monitor_active_goal(now)
             return
-        if self.exploration_complete:
-            return
-        period = float(
-            self.get_parameter('goal_replan_period_s').value
+        period_name = (
+            'completion_recheck_period_s'
+            if self.exploration_complete else 'goal_replan_period_s'
         )
+        period = float(self.get_parameter(period_name).value)
         if now - self.last_plan_time < period:
             return
         self.last_plan_time = now
-        self._plan_next_goal()
+        self._plan_next_goal(recheck_only=self.exploration_complete)
 
     def _monitor_active_goal(self, now: float):
         if self.cancel_pending or self.goal_target is None:
@@ -596,8 +630,8 @@ class TerrainExplorer(Node):
         ):
             self._cancel_active_goal('frontier goal became unsafe')
 
-    def _plan_next_goal(self):
-        candidates = safe_frontier_candidates(
+    def _plan_next_goal(self, recheck_only: bool = False):
+        all_candidates = safe_frontier_candidates(
             self.grid,
             self.robot_x,
             self.robot_y,
@@ -607,37 +641,40 @@ class TerrainExplorer(Node):
             float(self.get_parameter('information_radius_m').value),
             float(self.get_parameter('distance_penalty').value),
             float(self.get_parameter('min_goal_distance_m').value),
-            self._excluded_points(),
+            (),
             self.robot_yaw,
             float(self.get_parameter('heading_penalty').value),
             float(self.get_parameter('path_clearance_m').value),
         )
+        visited_candidates = exclude_frontier_candidates(
+            self.grid, all_candidates, self._visited_exclusions()
+        )
+        now = time.monotonic()
+        candidates = exclude_frontier_candidates(
+            self.grid, visited_candidates, self._failed_exclusions(now)
+        )
         self._publish_markers(candidates)
         if not candidates:
-            unexcluded = safe_frontier_candidates(
-                self.grid,
-                self.robot_x,
-                self.robot_y,
-                float(self.get_parameter('frontier_clearance_m').value),
-                int(self.get_parameter('max_cost').value),
-                float(self.get_parameter('obstacle_clearance_m').value),
-                float(self.get_parameter('information_radius_m').value),
-                float(self.get_parameter('distance_penalty').value),
-                float(self.get_parameter('min_goal_distance_m').value),
-                (),
-                self.robot_yaw,
-                float(self.get_parameter('heading_penalty').value),
-                float(self.get_parameter('path_clearance_m').value),
-            )
-            self._handle_no_candidates(bool(unexcluded))
+            if recheck_only:
+                return
+            if not all_candidates:
+                frontier_state = 'none'
+            elif not visited_candidates:
+                frontier_state = 'visited'
+            else:
+                frontier_state = 'failed'
+            self._handle_no_candidates(frontier_state, now)
             return
+        if self.exploration_complete:
+            self._set_complete(False)
+            self._publish_status('new reachable frontier detected; resuming')
         self.no_candidate_cycles = 0
         self.bootstrap_scan_attempts = 0
         _score, _negative_distance, row, column = candidates[0]
         x, y = _map_point(self.grid, row, column)
         self._send_goal(x, y, candidates[0])
 
-    def _handle_no_candidates(self, safe_frontiers_exhausted: bool):
+    def _handle_no_candidates(self, frontier_state: str, now: float):
         known = known_cell_count(self.grid)
         minimum_known = int(
             self.get_parameter('minimum_known_cells').value
@@ -649,26 +686,30 @@ class TerrainExplorer(Node):
             )
             return
         has_unknown = any(value < 0 for value in self.grid.data)
-        if has_unknown and not safe_frontiers_exhausted:
+        if has_unknown and self._try_bootstrap_scan():
             self.no_candidate_cycles = 0
-            if self._try_bootstrap_scan():
-                return
-            clearance = float(
-                self.get_parameter('frontier_clearance_m').value
-            )
+            return
+        if frontier_state == 'failed':
+            self.no_candidate_cycles = 0
+            retry_seconds = self._failure_retry_seconds(now)
             self._publish_status(
-                'unknown terrain remains, but no reachable frontier has '
-                '%.2f m safety clearance' % clearance
+                'reachable frontier cooling down after failure (%.0f s)'
+                % retry_seconds
             )
             return
         self.no_candidate_cycles += 1
         required = max(
             1, int(self.get_parameter('completion_confirmations').value)
         )
-        self._publish_status(
-            'no unvisited reachable frontier (%d/%d)'
-            % (self.no_candidate_cycles, required)
-        )
+        if frontier_state == 'visited':
+            status = 'no unvisited reachable frontier'
+        elif has_unknown:
+            status = 'no safe reachable frontier'
+        else:
+            status = 'no reachable frontier'
+        self._publish_status('%s (%d/%d)' % (
+            status, self.no_candidate_cycles, required
+        ))
         if self.no_candidate_cycles >= required:
             self.completion_known_cells = known
             self._set_complete(True)
@@ -862,7 +903,8 @@ class TerrainExplorer(Node):
     def _record_failed_goal(self, stagnant: bool):
         if self.goal_target is None or self.goal_kind != 'frontier':
             return
-        self.failed_goals.append(self.goal_target)
+        failed_at = time.monotonic()
+        self.failed_goals.append((*self.goal_target, failed_at))
         if stagnant:
             # Several entries enlarge only genuinely uninformative frontiers.
             failed_radius = float(
@@ -881,6 +923,7 @@ class TerrainExplorer(Node):
                         + ring_radius * math.cos(angle),
                         self.goal_target[1]
                         + ring_radius * math.sin(angle),
+                        failed_at,
                     ))
         self.failed_goals = self.failed_goals[-256:]
         self.goal_target = None
@@ -919,7 +962,7 @@ class TerrainExplorer(Node):
         blocked.scale.y = 0.16
         blocked.scale.z = 0.16
         blocked.color = ColorRGBA(r=0.9, g=0.15, b=0.1, a=0.85)
-        for x, y in self.failed_goals[-256:]:
+        for x, y, _radius in self._failed_exclusions(time.monotonic()):
             blocked.points.append(Point(x=x, y=y, z=0.10))
         markers.markers.append(blocked)
 

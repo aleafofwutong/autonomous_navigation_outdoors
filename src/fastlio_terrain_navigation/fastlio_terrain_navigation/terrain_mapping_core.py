@@ -6,6 +6,7 @@ from typing import Dict
 
 import numpy as np
 from scipy import ndimage
+from scipy.spatial import cKDTree
 
 
 UNKNOWN_COST = -1
@@ -44,6 +45,53 @@ def voxel_downsample(points: np.ndarray, leaf_size: float) -> np.ndarray:
             inverse, weights=points[:, axis], minlength=count.size
         ) / count
     return result
+
+
+def adaptive_radius_outlier_filter(
+    points: np.ndarray,
+    sensor_position: np.ndarray,
+    min_neighbors: int,
+    base_radius: float,
+    range_ratio: float,
+) -> np.ndarray:
+    """Remove isolated returns with a radius that grows with sensor range.
+
+    A fixed radius removes valid far-range lidar rings because their angular
+    spacing grows with distance. ``min_neighbors`` counts other nearby
+    returns, excluding the query point itself. The kth-neighbour threshold
+    keeps surfaces with repeated local support while rejecting isolated
+    multipath returns.
+    """
+    points = np.asarray(points, dtype=np.float32)
+    if points.size == 0:
+        return np.empty((0, 3), dtype=np.float32)
+    if points.ndim != 2 or points.shape[1] < 3:
+        raise ValueError('points must be an N x 3-or-larger array')
+    if min_neighbors < 0:
+        raise ValueError('min_neighbors must be non-negative')
+    if not math.isfinite(base_radius) or base_radius <= 0.0:
+        raise ValueError('base_radius must be positive and finite')
+    if not math.isfinite(range_ratio) or range_ratio < 0.0:
+        raise ValueError('range_ratio must be non-negative and finite')
+
+    xyz = np.ascontiguousarray(points[:, :3])
+    xyz = xyz[np.isfinite(xyz).all(axis=1)]
+    if min_neighbors == 0:
+        return xyz
+    if xyz.shape[0] <= min_neighbors:
+        return np.empty((0, 3), dtype=np.float32)
+
+    sensor_position = np.asarray(sensor_position, dtype=np.float32).reshape(3)
+    ranges = np.linalg.norm(xyz - sensor_position, axis=1)
+    distances, _indices = cKDTree(xyz).query(
+        xyz,
+        k=min_neighbors + 1,
+        workers=1,
+    )
+    kth_neighbor = distances[:, -1]
+    allowed_radius = base_radius + range_ratio * ranges
+    keep = np.isfinite(kth_neighbor) & (kth_neighbor <= allowed_radius)
+    return np.ascontiguousarray(xyz[keep])
 
 
 def quaternion_rotation_matrix(quaternion: np.ndarray) -> np.ndarray:
@@ -310,7 +358,7 @@ class ElevationGrid:
         fill = inner & (target_count == 0)
         height = float(np.median(samples))
         target[fill] = height
-        target_count[fill] = 1
+        target_count[fill] = max(1, self.limits.min_points_per_cell)
         target_min[fill] = height
         target_max[fill] = height
         target_inferred[fill] = True
@@ -396,7 +444,7 @@ class ElevationGrid:
         self.elevation[fill] = estimate[fill]
         self.minimum[fill] = estimate[fill]
         self.maximum[fill] = estimate[fill]
-        self.point_count[fill] = 1
+        self.point_count[fill] = max(1, self.limits.min_points_per_cell)
         self.inferred[fill] = True
         changed = int(np.count_nonzero(fill))
         if changed and recompute:

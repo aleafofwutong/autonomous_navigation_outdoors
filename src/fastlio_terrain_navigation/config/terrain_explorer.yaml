@@ -17,6 +17,9 @@ terrain_explorer:
     visited_goal_radius_m: 0.90
     failed_goal_radius_m: 1.75
     stagnant_goal_radius_m: 2.50
+    # Failed frontiers are retried after new scans have had time to update the
+    # map; a permanent exclusion can falsely terminate a reachable mission.
+    failed_goal_cooldown_s: 45.0
     min_map_gain_cells: 25
     minimum_known_cells: 100
     completion_confirmations: 5
@@ -24,3 +27,6 @@ terrain_explorer:
     bootstrap_scan_enabled: true
     bootstrap_scan_yaw_step_rad: 1.5708
     bootstrap_scan_max_turns: 4
+    # Completed exploration is rechecked without toggling the complete flag;
+    # only a newly valid frontier resumes navigation.
+    completion_recheck_period_s: 10.0

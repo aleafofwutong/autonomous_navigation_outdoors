@@ -26,12 +26,12 @@ terrain_strategy_switcher:
       debounce_s: 1.50
 
     move_scale:
-      flat: 0.40
+      flat: 0.60
       cobblestone: 0.20
       stair: 0.15
       # UNKNOWN keeps the posture but allows cautious motion; 0.0 would freeze
       # the robot whenever perception flaps (e.g. uncalibrated COBBLESTONE).
-      unknown: 0.20
+      unknown: 0.60
 
     speed:
       enforce_level: true

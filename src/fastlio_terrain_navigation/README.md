@@ -7,7 +7,7 @@ or import the existing navigation, simulation, mapping, or control packages.
 ## Data flow
 
 ```text
-/cloud_registered ----> geometry filter -> voxel filter -> elevation grid
+/cloud_registered -> geometry -> voxel -> adaptive outlier -> elevation grid
        FAST-LIO                                      |-> GridMap + costmap -> Nav2
 /Odometry -----------> 6DoF pose/TF bridge          |-> RViz terrain layers
 Nav2 /plan ----------> terrain path projector ------> /terrain_path_3d
@@ -330,7 +330,7 @@ The supplied RViz layout contains switchable displays for:
 | --- | --- |
 | FAST-LIO registered input | `/terrain_map/raw_cloud` |
 | Geometry-filtered cloud | `/terrain_map/filtered_cloud` |
-| Voxel-downsampled cloud | `/terrain_map/downsampled_cloud` |
+| Voxel-downsampled and outlier-filtered cloud | `/terrain_map/downsampled_cloud` |
 | Height-colored surface | `/terrain_map/elevation` |
 | Slope in degrees | `/terrain_map/slope` |
 | Roughness in meters | `/terrain_map/roughness` |
@@ -359,6 +359,9 @@ substitute for vehicle validation:
 | `max_roughness` | 0.08 m | 0.04-0.10 m | 0.005-0.20 m |
 | `overhang_min_span` | 0.45 m | 0.35-0.65 m | 0.10-1.00 m |
 | `voxel_leaf_size` | 0.08 m | 0.05-0.12 m | 0.02-0.25 m |
+| `outlier_min_neighbors` | 2 | 1-3 | 0-8 |
+| `outlier_base_radius` | 0.10 m | 0.08-0.15 m | 0.02-0.50 m |
+| `outlier_range_ratio` | 0.015 | 0.010-0.025 | 0.0-0.10 |
 | `resolution` | 0.10 m | 0.05-0.10 m | 0.03-0.20 m |
 
 The first four limits can be updated live. The mapper validates them and
@@ -437,19 +440,24 @@ Current heading is a ranking preference only; it reduces unnecessary initial
 turning without changing which terrain is considered known or traversable.
 
 The explorer repeatedly moves to reachable staging cells with the highest
-nearby unknown-area gain. It blacklists visited, failed, and stagnant frontiers
-instead of retrying one location indefinitely. Watch its latched state with:
+nearby unknown-area gain. Visited frontiers remain excluded. Failed or stagnant
+goals are excluded for `failed_goal_cooldown_s` (45 seconds by default), then
+become eligible again after new scans have had time to change the map. A failed
+goal never contributes to the completion confirmation counter. Candidate
+history is applied to one ranked frontier set, so the distance fields are not
+rebuilt for each exclusion class. Watch its latched state with:
 
 ```bash
 ros2 topic echo /terrain_explorer/status
 ros2 topic echo /terrain_explorer/complete
 ```
 
-`complete: true` means every currently reachable safe frontier has been
-visited or exhausted (or the fixed map contains no unknown cells). If unknown
-terrain remains but no staging cell can satisfy the configured clearance, the
-status reports that condition and completion stays false. New map observations
-automatically resume exploration.
+`complete: true` means there is currently no unvisited frontier reachable under
+the configured footprint and clearance constraints; it is not a percentage of
+the physical environment. Unknown cells may remain behind obstacles, outside
+the mapped component, or too close to a boundary. Completion is rechecked every
+10 seconds, but map-cell-count jitter alone does not toggle the state. Only a
+new safe reachable frontier resumes exploration.
 
 ## Gazebo terrain simulation
 
