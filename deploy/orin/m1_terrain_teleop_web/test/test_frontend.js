@@ -25,11 +25,16 @@ assert.equal(MonitorModel.navigationRunning({
 assert.equal(MonitorModel.navigationRunning({
   navigation_control: {requested: true, state: "STARTING_ARM"}
 }), false);
+assert.equal(MonitorModel.navigationMode({
+  navigation_control: {mode: "point_to_point"}
+}), "point_to_point");
+assert.equal(MonitorModel.navigationMode({}), "manual_mapping");
 
 const html = fs.readFileSync(path.join(__dirname, "../static/index.html"), "utf8");
 const javascript = fs.readFileSync(path.join(__dirname, "../static/app.js"), "utf8");
 assert.match(html, /id="btn-estop"/);
 assert.match(html, /id="btn-navigation-start"/);
+assert.match(html, /id="btn-p2p-start"/);
 assert.match(html, /id="btn-navigation-stop"/);
 for (const forbidden of ["↑ 前进", "↓ 后退", "启用键盘控制", "恢复急停", "btn-arm", "data-key="]) {
   assert.equal(html.includes(forbidden), false);
@@ -38,5 +43,6 @@ for (const forbidden of ["keydown", "keyup", "teleop_arm", "key_state", "set_sca
   assert.equal(javascript.includes(forbidden), false);
 }
 assert.equal(javascript.includes("set_navigation"), true);
+assert.equal(javascript.includes("point_to_point"), true);
 
 console.log("PASS: monitor formatting, guarded navigation, estop latch");

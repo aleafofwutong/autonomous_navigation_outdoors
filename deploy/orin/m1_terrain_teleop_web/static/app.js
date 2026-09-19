@@ -9,7 +9,8 @@ const MonitorModel = {
   estopLatched: snapshot => snapshot?.safety?.emergency_stop_requested === true
     || snapshot?.strategy?.state?.software_estop_ok === false,
   navigationRunning: snapshot => snapshot?.navigation_control?.requested === true
-    && snapshot?.navigation_control?.state === "RUNNING"
+    && snapshot?.navigation_control?.state === "RUNNING",
+  navigationMode: snapshot => snapshot?.navigation_control?.mode ?? "manual_mapping"
 };
 if (typeof module !== "undefined") module.exports = MonitorModel;
 
@@ -28,6 +29,11 @@ if (typeof document !== "undefined") {
   };
   const CTRL_ZH = {0: "未知", 1: "APP", 2: "SDK", 3: "其他"};
   const SPEED_ZH = {0: "未知", 1: "低速", 2: "中速", 3: "高速"};
+  const MODE_ZH = {
+    manual_mapping: "手动建图",
+    point_to_point: "点对点导航",
+    exploration: "自主探索"
+  };
 
   let socket = null;
   let snapshot = null;
@@ -64,6 +70,7 @@ if (typeof document !== "undefined") {
     const map = mapLive ? snapshot.terrain_map.state : null;
     const safety = snapshot?.safety;
     const navigation = snapshot?.navigation_control;
+    const navigationMode = MonitorModel.navigationMode(snapshot);
     const estopLatched = MonitorModel.estopLatched(snapshot);
     const navigationRunning = MonitorModel.navigationRunning(snapshot);
 
@@ -75,7 +82,8 @@ if (typeof document !== "undefined") {
     setStat("st-motion", strategyLive ? (MOTION_ZH[s.current_motion_status] ?? s.current_motion_status) : "--", "na");
     setStat("st-terrain", strategyLive ? (TERRAIN_ZH[s.validated_terrain] ?? s.validated_terrain) : "--",
       strategyLive && s.validated_terrain !== "UNKNOWN" ? "ok" : "warn");
-    setStat("st-navigation", navigationRunning ? "运行中"
+    setStat("st-navigation", navigationRunning
+      ? (navigationMode === "point_to_point" ? "点对点待命" : "探索中")
       : navigation?.requested ? "启动中" : e?.complete ? "已完成" : "已停止",
       navigationRunning ? "ok" : navigation?.requested ? "warn" : "na");
     setStat("st-map", mapLive ? "在线" : "无数据", mapLive ? "ok" : "na");
@@ -112,12 +120,14 @@ if (typeof document !== "undefined") {
     text("map-lethal", map ? map.lethal_cells.toLocaleString() : "--");
     text("exploration-complete", e ? yesNo(e.complete) : "--");
     text("map-age", MonitorModel.number(snapshot?.terrain_map?.age_s, 1, " s"));
+    text("navigation-mode", MODE_ZH[navigationMode] ?? navigationMode);
     text("navigation-control-state", navigation?.state);
     text("navigation-command-gate", navigation
       ? (navigation.command_gate_enabled ? "已连接实机" : "已关闭") : "--");
     text("navigation-control-result", navigation?.result);
 
     const startButton = $("btn-navigation-start");
+    const pointButton = $("btn-p2p-start");
     const stopButton = $("btn-navigation-stop");
     const startSafe = webLive && strategyLive && mapLive
       && navigation?.services_ready === true
@@ -125,6 +135,8 @@ if (typeof document !== "undefined") {
       && s.hardware_estop_ok && !s.fault_latched
       && s.robot_state_fresh && s.terrain_state_fresh;
     startButton.disabled = !startSafe || navigationPending
+      || navigation?.requested === true;
+    pointButton.disabled = !startSafe || navigationPending
       || navigation?.requested === true;
     stopButton.disabled = !webLive || navigationPending;
 
@@ -157,8 +169,10 @@ if (typeof document !== "undefined") {
     } else {
       notice.className = "notice good";
       notice.textContent = navigationRunning
-        ? "自主导航运行中，速度与角速度已连接实机"
-        : mapLive ? "实机状态正常，自主导航已停止" : "等待2.5D地图数据";
+        ? navigationMode === "point_to_point"
+          ? "点对点导航已就绪，等待 RViz Nav2 Goal"
+          : "自主探索运行中，速度与角速度已连接实机"
+        : mapLive ? "手动建图中，自动速度输出已关闭" : "等待2.5D地图数据";
     }
   }
 
@@ -171,7 +185,18 @@ if (typeof document !== "undefined") {
   $("btn-navigation-start").addEventListener("click", () => {
     if (navigationPending || snapshot?.navigation_control?.requested) return;
     if (!window.confirm("开始后机器狗将获取 SDK 控制权并按自主规划运动。确认开始？")) return;
-    navigationPending = send({type: "set_navigation", enabled: true});
+    navigationPending = send({
+      type: "set_navigation", enabled: true, mode: "exploration"
+    });
+    render();
+  });
+
+  $("btn-p2p-start").addEventListener("click", () => {
+    if (navigationPending || snapshot?.navigation_control?.requested) return;
+    if (!window.confirm("启用后机器狗将获取 SDK 控制权；收到 RViz Nav2 Goal 后会运动。确认启用？")) return;
+    navigationPending = send({
+      type: "set_navigation", enabled: true, mode: "point_to_point"
+    });
     render();
   });
 

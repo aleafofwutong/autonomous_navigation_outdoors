@@ -36,6 +36,7 @@ class FakeBridge:
             },
             'navigation_control': {
                 'requested': False,
+                'mode': 'manual_mapping',
                 'state': 'STOPPED',
                 'result': 'ready',
                 'command_gate_enabled': False,
@@ -47,8 +48,11 @@ class FakeBridge:
         accepted, error, action = validate_message(message)
         if accepted and action == 'emergency_stop':
             self.estop_count += 1
-        elif accepted and action in ('start_navigation', 'stop_navigation'):
-            self.navigation_requests.append(action == 'start_navigation')
+        elif accepted and action.startswith('start_navigation_'):
+            self.navigation_requests.append((True, action.removeprefix(
+                'start_navigation_')))
+        elif accepted and action == 'stop_navigation':
+            self.navigation_requests.append((False, None))
         return accepted, error
 
     def client_connected(self, client_id):
@@ -73,13 +77,20 @@ def test_protocol_accepts_navigation_heartbeat_and_latched_estop():
         False, 'emergency_stop_must_latch', None)
     assert validate_message({
         'type': 'set_navigation', 'enabled': True,
-    }) == (True, '', 'start_navigation')
+    }) == (True, '', 'start_navigation_exploration')
+    assert validate_message({
+        'type': 'set_navigation', 'enabled': True,
+        'mode': 'point_to_point',
+    }) == (True, '', 'start_navigation_point_to_point')
     assert validate_message({
         'type': 'set_navigation', 'enabled': False,
     }) == (True, '', 'stop_navigation')
     assert validate_message({
         'type': 'set_navigation', 'enabled': 1,
     }) == (False, 'navigation_enabled_must_be_boolean', None)
+    assert validate_message({
+        'type': 'set_navigation', 'enabled': True, 'mode': 'invalid',
+    }) == (False, 'invalid_navigation_mode', None)
 
 
 @pytest.mark.parametrize('kind', [
@@ -135,7 +146,10 @@ def test_status_websocket_rejects_motion_and_acknowledges_estop(app_client):
 def test_status_websocket_controls_only_guarded_navigation(app_client):
     client, bridge = app_client
     with client.websocket_connect('/ws/status') as ws:
-        ws.send_json({'type': 'set_navigation', 'enabled': True})
+        ws.send_json({
+            'type': 'set_navigation', 'enabled': True,
+            'mode': 'point_to_point',
+        })
         response = {}
         for _ in range(10):
             response = ws.receive_json()
@@ -143,8 +157,9 @@ def test_status_websocket_controls_only_guarded_navigation(app_client):
                 break
         assert response == {
             'type': 'navigation_ack', 'accepted': True, 'enabled': True,
+            'mode': 'point_to_point',
         }
-    assert bridge.navigation_requests == [True]
+    assert bridge.navigation_requests == [(True, 'point_to_point')]
 
 
 def test_snapshot_is_json_serializable(app_client):
@@ -158,6 +173,7 @@ def test_frontend_has_only_navigation_and_estop_controls():
     javascript = (static / 'app.js').read_text()
     assert 'id="btn-estop"' in html
     assert 'id="btn-navigation-start"' in html
+    assert 'id="btn-p2p-start"' in html
     assert 'id="btn-navigation-stop"' in html
     assert '急停' in html
     for forbidden in ('↑ 前进', '↓ 后退', '← 左移', '→ 右移',
@@ -168,6 +184,7 @@ def test_frontend_has_only_navigation_and_estop_controls():
                       'set_scale', 'recover_estop'):
         assert forbidden not in javascript
     assert 'set_navigation' in javascript
+    assert 'point_to_point' in javascript
 
 
 def test_runtime_source_has_no_velocity_publisher():

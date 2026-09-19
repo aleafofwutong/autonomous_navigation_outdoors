@@ -21,9 +21,12 @@ def validate_message(message):
     if kind == 'set_navigation':
         if type(message.get('enabled')) is not bool:
             return False, 'navigation_enabled_must_be_boolean', None
-        return True, '', (
-            'start_navigation' if message['enabled'] else 'stop_navigation'
-        )
+        if not message['enabled']:
+            return True, '', 'stop_navigation'
+        mode = message.get('mode', 'exploration')
+        if mode not in ('exploration', 'point_to_point'):
+            return False, 'invalid_navigation_mode', None
+        return True, '', 'start_navigation_' + mode
     if kind in DISABLED_CONTROL_TYPES:
         return False, 'control_disabled', None
     return False, 'unknown_type', None

@@ -88,6 +88,7 @@ def create_app(bridge, static):
                         'type': 'navigation_ack',
                         'accepted': True,
                         'enabled': message.get('enabled'),
+                        'mode': message.get('mode'),
                     })
         except WebSocketDisconnect:
             pass

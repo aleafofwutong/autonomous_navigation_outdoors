@@ -12,7 +12,7 @@
   <div>
     <div class="eyebrow">COPPER HAMMER · M1</div>
     <h1>导航与安全监控</h1>
-    <div class="subtitle">实机状态 · 2.5D 地图 · 自主探索</div>
+    <div class="subtitle">实机状态 · 手动建图 · 点对点导航 · 自主探索</div>
   </div>
   <div class="mode-badge">AUTONOMY + ESTOP</div>
 </header>
@@ -59,17 +59,20 @@
     <div class="section-heading">
       <div>
         <span class="section-index">02</span>
-        <h2 id="exploration-title">地图探索</h2>
+        <h2 id="exploration-title">建图与导航</h2>
       </div>
       <span id="explorer-live" class="live-dot">WAITING</span>
     </div>
     <div class="exploration-status" id="exploration-status">等待探索节点</div>
-    <div class="navigation-controls" aria-label="自主导航控制">
+    <div class="navigation-controls" aria-label="导航模式控制">
       <button id="btn-navigation-start" class="navigation-button start" type="button" disabled>
-        开始自主导航
+        开始自主探索
+      </button>
+      <button id="btn-p2p-start" class="navigation-button point" type="button" disabled>
+        启用点对点导航
       </button>
       <button id="btn-navigation-stop" class="navigation-button stop" type="button" disabled>
-        停止自主导航
+        停止导航 / 手动建图
       </button>
     </div>
     <div class="map-progress" aria-label="已知地图比例">
@@ -87,6 +90,7 @@
       <div><dt>不可通行栅格</dt><dd id="map-lethal">--</dd></div>
       <div><dt>探索完成</dt><dd id="exploration-complete">--</dd></div>
       <div><dt>地图更新延迟</dt><dd id="map-age">--</dd></div>
+      <div><dt>当前模式</dt><dd id="navigation-mode">--</dd></div>
       <div><dt>导航控制状态</dt><dd id="navigation-control-state">--</dd></div>
       <div><dt>实机速度门</dt><dd id="navigation-command-gate">--</dd></div>
       <div><dt>控制结果</dt><dd id="navigation-control-result">--</dd></div>

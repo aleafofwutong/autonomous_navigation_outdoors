@@ -55,6 +55,17 @@ the odometry clock.
 | `/terrain_path_projector` | Projects the 2D Nav2 path onto the elevation layer for RViz | 3D path output |
 | `/navigation_command_gate` | Fail-closed SI-to-normalized velocity adapter | service `/navigation/command_gate/set_enabled` |
 
+`/terrain_mapper/reset` (`std_srvs/srv/Trigger`) clears the in-memory terrain
+grid and immediately publishes an empty latched map. The next registered lidar
+cloud begins a new manual mapping session.
+
+The web controller exposes separate `exploration` and `point_to_point` start
+modes. Point-to-point mode explicitly disables the frontier explorer before
+arming the strategy and opening the command gate. Stopping first closes the
+gate, cancels every `/navigate_to_pose` goal, disables the explorer, disarms,
+and releases SDK control. With navigation stopped, mapping continues in
+manual-mapping mode and no autonomous velocity reaches the robot.
+
 The frontier goal is placed `0.85 m` inside known terrain and additionally
 requires `0.50 m` obstacle clearance and `0.45 m` path clearance. Unknown cells
 are not traversed.

@@ -485,6 +485,10 @@ class TerrainExplorer(Node):
         self.status_pub.publish(String(data=status))
         self.get_logger().info(status)
 
+    def _publish_status_heartbeat(self):
+        if self.last_status:
+            self.status_pub.publish(String(data=self.last_status))
+
     def _set_complete(self, complete: bool):
         self.exploration_complete = complete
         self.complete_pub.publish(Bool(data=complete))
@@ -531,6 +535,9 @@ class TerrainExplorer(Node):
         return exclusions
 
     def _tick(self):
+        # The web monitor treats this state as a heartbeat. Keep publishing
+        # while a goal is active even when the status text does not change.
+        self._publish_status_heartbeat()
         if not self.enabled:
             self._publish_status('disabled')
             return

@@ -202,3 +202,64 @@ ros2 topic info /terrain_strategy/cmd_move_norm -v
 3. 静止状态下检查 RGB 彩带边界、米制边界点云和雷达点云对齐。
 4. 通过上述检查后，才能把彩带分割/融合节点加入实机启动服务。
 5. 首次自主导航必须有现场急停人员，并先在宽阔、无坡道环境做低速短时验证。
+
+## 7. 手动建图与点对点导航
+
+网页现在提供三个运行状态：
+
+- **手动建图**：探索器、策略武装和速度门控均关闭。2.5D 地图仍持续更新，现场人员可使用机器狗手柄或官方 APP 移动。
+- **点对点导航**：探索器保持关闭；系统获取 SDK 控制并打开 Nav2 速度链，收到 RViz `Nav2 Goal` 后才运动。
+- **自主探索**：探索器自行选择前沿目标并发送 `NavigateToPose`。
+
+服务启动后的默认状态始终是手动建图，不会自动运动。网页地址为
+`http://192.168.25.210:8081/`，网线备用地址为
+`http://192.168.168.10:8081/`。
+
+### 新建实时地图
+
+先在网页点击“停止导航 / 手动建图”，确认速度门关闭、策略为
+`DISARMED`，再清空旧地图：
+
+```bash
+ros2 service call /terrain_mapper/reset std_srvs/srv/Trigger '{}'
+```
+
+随后使用现场手柄或官方 APP 缓慢移动机器狗。建图输入与检查：
+
+```bash
+ros2 topic hz /front_lidar
+ros2 topic hz /odom/current_pose
+ros2 topic echo /terrain_map/costmap --once \
+  --qos-durability transient_local --qos-reliability reliable --field info
+```
+
+地图存在于 `terrain_mapper` 进程内存中，服务重启后清空。需要保留一次建图结果时，只录制必要话题并设置时长：
+
+```bash
+timeout 300 ros2 bag record -o m1_manual_map \
+  /odom/current_pose \
+  /terrain_map/costmap \
+  /terrain_map/elevation \
+  /terrain_map/slope \
+  /terrain_map/roughness \
+  /terrain_map/step \
+  /terrain_map/overhang \
+  /terrain_map/cliff
+```
+
+### 点对点导航
+
+1. 保持现场急停人员就位，在网页点击“启用点对点导航”。
+2. 等待当前模式显示“点对点导航”、控制状态显示 `RUNNING`、实机速度门显示“已连接实机”。此时没有目标，速度仍为零。
+3. 在 RViz 使用 `Nav2 Goal` 向 `odom` 坐标系发送目标。
+4. 完成或需要中止时点击“停止导航 / 手动建图”。停止流程首先关闭速度门，然后取消全部 `NavigateToPose` 目标，最后解除策略武装并释放 SDK 控制。
+
+命令行目标示例仅用于现场监护测试；`x`、`y` 是 `odom` 中的目标坐标：
+
+```bash
+ros2 action send_goal /navigate_to_pose nav2_msgs/action/NavigateToPose \
+  "{pose: {header: {frame_id: odom}, pose: {position: {x: 1.0, y: 0.0}, orientation: {w: 1.0}}}}" \
+  --feedback
+```
+
+不要在地图未知区、障碍膨胀区或地图边界外发送目标。点对点模式不会自动选择目标，也不会启动前沿探索。

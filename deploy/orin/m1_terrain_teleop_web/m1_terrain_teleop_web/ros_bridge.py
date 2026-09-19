@@ -6,6 +6,7 @@ import threading
 import time
 from datetime import datetime, timezone
 
+from action_msgs.srv import CancelGoal
 from m1_terrain_strategy_switcher.msg import StrategyState
 from nav_msgs.msg import OccupancyGrid
 from rclpy.node import Node
@@ -115,6 +116,7 @@ class MonitorBridge(Node):
         self.estop_requested_at = None
         self.strategy_disarm_result = None
         self.navigation_requested = False
+        self.navigation_mode = 'manual_mapping'
         self.navigation_state = 'STOPPED'
         self.navigation_result = 'ready'
         self.navigation_generation = 0
@@ -140,6 +142,8 @@ class MonitorBridge(Node):
             SetBool, c['ros.exploration_enable_service'])
         self.command_gate_client = self.create_client(
             SetBool, c['ros.command_gate_enable_service'])
+        self.navigation_cancel_client = self.create_client(
+            CancelGoal, c['ros.navigation_cancel_service'])
         self.strategy_sub = self.create_subscription(
             StrategyState,
             c['ros.strategy_state_topic'],
@@ -270,6 +274,7 @@ class MonitorBridge(Node):
                 },
                 'navigation_control': {
                     'requested': self.navigation_requested,
+                    'mode': self.navigation_mode,
                     'state': self.navigation_state,
                     'result': self.navigation_result,
                     'command_gate_enabled': self.command_gate_enabled,
@@ -295,6 +300,7 @@ class MonitorBridge(Node):
             self.arm_client,
             self.explorer_enable_client,
             self.command_gate_client,
+            self.navigation_cancel_client,
         ))
 
     def _start_block_reason(self):
@@ -363,8 +369,11 @@ class MonitorBridge(Node):
         future.add_done_callback(lambda done: next_step(
             generation, *self._service_response(done)))
 
-    def request_navigation(self, enabled, stop_reason=None):
+    def request_navigation(
+            self, enabled, mode='exploration', stop_reason=None):
         if enabled:
+            if mode not in ('exploration', 'point_to_point'):
+                return False, 'INVALID_NAVIGATION_MODE'
             with self.lock:
                 reason = self._start_block_reason()
                 if reason:
@@ -373,11 +382,15 @@ class MonitorBridge(Node):
                 if self.navigation_requested and self.navigation_state in (
                         'RUNNING', 'STARTING_TAKE_CONTROL',
                         'WAITING_FOR_SDK_CONTROL', 'STARTING_EXPLORER',
+                        'PREPARING_POINT_TO_POINT',
                         'STARTING_ARM', 'STARTING_COMMAND_GATE'):
-                    return True, ''
+                    if self.navigation_mode == mode:
+                        return True, ''
+                    return False, 'NAVIGATION_MODE_ALREADY_ACTIVE'
                 self.navigation_generation += 1
                 generation = self.navigation_generation
                 self.navigation_requested = True
+                self.navigation_mode = mode
                 self.navigation_errors = []
                 self.navigation_state = 'STARTING_TAKE_CONTROL'
                 self.navigation_result = 'requesting SDK control'
@@ -430,10 +443,18 @@ class MonitorBridge(Node):
                 and time.monotonic() >= self.navigation_deadline
             )
         if control_ready:
+            with self.lock:
+                exploration_enabled = (
+                    self.navigation_mode == 'exploration'
+                )
             self._set_navigation_state(
-                'STARTING_EXPLORER', 'enabling frontier exploration')
+                'STARTING_EXPLORER' if exploration_enabled
+                else 'PREPARING_POINT_TO_POINT',
+                'enabling frontier exploration' if exploration_enabled
+                else 'disabling frontier exploration',
+            )
             self._call_set_bool(
-                self.explorer_enable_client, True, generation,
+                self.explorer_enable_client, exploration_enabled, generation,
                 self._start_explorer_done, 'EXPLORER')
         elif timed_out:
             self._start_failed(generation, 'SDK_CONTROL_TIMEOUT')
@@ -467,7 +488,14 @@ class MonitorBridge(Node):
         if not success:
             self._start_failed(generation, 'COMMAND_GATE_FAILED: ' + message)
             return
-        self._set_navigation_state('RUNNING', message or 'navigation running')
+        with self.lock:
+            mode = self.navigation_mode
+        default_message = (
+            'point-to-point ready; waiting for NavigateToPose goal'
+            if mode == 'point_to_point'
+            else 'frontier exploration running'
+        )
+        self._set_navigation_state('RUNNING', message or default_message)
 
     def _start_failed(self, generation, reason):
         if not self._operation_current(generation, True):
@@ -485,6 +513,38 @@ class MonitorBridge(Node):
         if not self._operation_current(generation, False):
             return
         self._record_stop_error(success, 'COMMAND_GATE: ' + message)
+        self._set_navigation_state('STOPPING_NAV2_GOALS')
+        self._call_cancel_navigation(generation)
+
+    def _call_cancel_navigation(self, generation):
+        if not self.navigation_cancel_client.service_is_ready():
+            self._stop_navigation_cancel_done(
+                generation, False, 'SERVICE_UNAVAILABLE')
+            return
+        future = self.navigation_cancel_client.call_async(CancelGoal.Request())
+
+        def finished(done):
+            try:
+                response = done.result()
+                success = (
+                    response.return_code == CancelGoal.Response.ERROR_NONE
+                )
+                message = 'return_code=%d goals_canceling=%d' % (
+                    response.return_code,
+                    len(response.goals_canceling),
+                )
+            except Exception as error:
+                success = False
+                message = str(error)
+            self._stop_navigation_cancel_done(
+                generation, success, message)
+
+        future.add_done_callback(finished)
+
+    def _stop_navigation_cancel_done(self, generation, success, message):
+        if not self._operation_current(generation, False):
+            return
+        self._record_stop_error(success, 'NAV2_CANCEL: ' + message)
         self._set_navigation_state('STOPPING_EXPLORER')
         self._call_set_bool(
             self.explorer_enable_client, False, generation,
@@ -513,6 +573,7 @@ class MonitorBridge(Node):
             return
         self._record_stop_error(success, 'RELEASE_CONTROL: ' + message)
         with self.lock:
+            self.navigation_mode = 'manual_mapping'
             if self.navigation_errors:
                 self.navigation_state = 'STOPPED_WITH_ERRORS'
                 self.navigation_result = '; '.join(self.navigation_errors)
@@ -554,8 +615,10 @@ class MonitorBridge(Node):
             return False, error
         if action == 'emergency_stop':
             self.trigger_emergency_stop()
-        elif action == 'start_navigation':
-            return self.request_navigation(True)
+        elif action == 'start_navigation_exploration':
+            return self.request_navigation(True, mode='exploration')
+        elif action == 'start_navigation_point_to_point':
+            return self.request_navigation(True, mode='point_to_point')
         elif action == 'stop_navigation':
             return self.request_navigation(False)
         return True, ''

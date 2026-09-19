@@ -141,7 +141,7 @@ dd {
 }
 .navigation-controls {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 10px;
   margin: 4px 0 16px;
 }
@@ -154,6 +154,7 @@ dd {
   cursor: pointer;
 }
 .navigation-button.start { background: #176b51; border-color: #26866a; }
+.navigation-button.point { background: #24577a; border-color: #3379a5; }
 .navigation-button.stop { background: #93412f; border-color: #b2573f; }
 .navigation-button:disabled {
   cursor: not-allowed;

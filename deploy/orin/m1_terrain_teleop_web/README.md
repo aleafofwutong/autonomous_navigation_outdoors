@@ -9,9 +9,10 @@ The browser displays:
 - autonomous frontier-exploration state and completion;
 - software and hardware emergency-stop state.
 
-It also provides guarded start/stop controls for autonomous frontier
-navigation. It does not expose manual velocity, posture, scale, emergency-stop
-recovery, or unrestricted ROS command controls.
+It also provides guarded controls for autonomous frontier navigation and
+operator-supplied point-to-point Nav2 goals. It does not expose manual
+velocity, posture, scale, emergency-stop recovery, or unrestricted ROS command
+controls.
 
 Starting autonomous navigation performs this ordered sequence:
 
@@ -20,15 +21,20 @@ take SDK control -> enable frontier explorer -> ARM terrain strategy
 -> enable Nav2 command gate
 ```
 
+Starting point-to-point mode uses the same guarded sequence but explicitly
+disables the frontier explorer. It then waits at zero command for a goal on
+`/navigate_to_pose`.
+
 Nav2 publishes SI velocities to `/navigation/dry_run/cmd_vel`. The command gate
 limits and normalizes them before publishing `/terrain_strategy/cmd_move_norm`,
 which remains the strategy switcher's sole upstream motion input. The gate is
 disabled at process start and publishes zero when disabled or input is stale.
 
-Stopping reverses the safety-critical parts in this order:
+Stopping either mode uses this order:
 
 ```text
-disable command gate -> cancel frontier goal -> DISARM -> release SDK control
+disable command gate -> cancel all NavigateToPose goals -> disable explorer
+-> DISARM -> release SDK control
 ```
 
 The emergency-stop write remains one-way:
@@ -46,7 +52,8 @@ Recovery must use the onsite safety procedure.
 
 ```json
 {"type":"heartbeat"}
-{"type":"set_navigation","enabled":true}
+{"type":"set_navigation","enabled":true,"mode":"exploration"}
+{"type":"set_navigation","enabled":true,"mode":"point_to_point"}
 {"type":"set_navigation","enabled":false}
 {"type":"emergency_stop","latched":true}
 ```

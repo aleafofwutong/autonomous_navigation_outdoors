@@ -16,6 +16,7 @@ from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import PointCloud2
 from std_msgs.msg import Float32MultiArray, Header, MultiArrayDimension
+from std_srvs.srv import Trigger
 
 try:
     from grid_map_msgs.msg import GridMap, GridMapInfo
@@ -88,14 +89,7 @@ class TerrainMapper(Node):
 
         self.map_frame = self.get_parameter('map_frame').value
         self.limits = self._limits_from_parameters()
-        self.grid = ElevationGrid(
-            resolution=self.get_parameter('resolution').value,
-            width=self.get_parameter('width').value,
-            height=self.get_parameter('height').value,
-            origin_x=self.get_parameter('origin_x').value,
-            origin_y=self.get_parameter('origin_y').value,
-            limits=self.limits,
-        )
+        self.grid = self._new_grid()
         self.robot_position = np.zeros(3, dtype=np.float32)
         self.body_to_map_rotation = np.eye(3, dtype=np.float32)
         self.sensor_position = self._sensor_offset()
@@ -173,11 +167,40 @@ class TerrainMapper(Node):
             50,
             callback_group=self.pose_callback_group,
         )
+        self.create_service(
+            Trigger,
+            '/terrain_mapper/reset',
+            self._reset_map_callback,
+            callback_group=self.cloud_callback_group,
+        )
         self.add_on_set_parameters_callback(self._on_set_parameters)
         self.get_logger().info(
             'FAST-LIO terrain mapper ready: slope <= %.1f deg, step <= %.2f m'
             % (self.limits.max_slope_deg, self.limits.max_step_height)
         )
+
+    def _new_grid(self):
+        return ElevationGrid(
+            resolution=self.get_parameter('resolution').value,
+            width=self.get_parameter('width').value,
+            height=self.get_parameter('height').value,
+            origin_x=self.get_parameter('origin_x').value,
+            origin_y=self.get_parameter('origin_y').value,
+            limits=self.limits,
+        )
+
+    def _reset_map_callback(self, _request, response):
+        self.grid = self._new_grid()
+        self.cloud_count = 0
+        header = Header(
+            stamp=self.get_clock().now().to_msg(),
+            frame_id=self.map_frame,
+        )
+        self._publish_map(header)
+        response.success = True
+        response.message = 'terrain map reset; waiting for new lidar data'
+        self.get_logger().info(response.message)
+        return response
 
     def _limits_from_parameters(self):
         return TerrainLimits(

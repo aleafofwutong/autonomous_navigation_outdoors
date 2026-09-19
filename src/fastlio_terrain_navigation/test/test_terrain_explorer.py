@@ -243,3 +243,16 @@ def test_enabling_explorer_resets_completion_and_replans():
     assert explorer.last_plan_time == 0.0
     assert complete == [False]
     assert statuses == ['enabled; planning']
+
+
+def test_status_heartbeat_republishes_last_state():
+    explorer = TerrainExplorer.__new__(TerrainExplorer)
+    explorer.last_status = 'navigating_to_frontier'
+    published = []
+    explorer.status_pub = SimpleNamespace(
+        publish=lambda message: published.append(message.data)
+    )
+
+    explorer._publish_status_heartbeat()
+
+    assert published == ['navigating_to_frontier']

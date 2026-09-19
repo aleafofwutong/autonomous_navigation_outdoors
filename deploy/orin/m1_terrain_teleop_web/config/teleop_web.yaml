@@ -15,6 +15,7 @@ m1_terrain_teleop_web:
     ros.command_gate_enable_service: /navigation/command_gate/set_enabled
     ros.command_gate_status_topic: /navigation/command_gate/enabled
     ros.command_output_topic: /terrain_strategy/cmd_move_norm
+    ros.navigation_cancel_service: /navigate_to_pose/_action/cancel_goal
 
     status.strategy_stale_timeout_s: 2.0
     status.exploration_stale_timeout_s: 3.0
