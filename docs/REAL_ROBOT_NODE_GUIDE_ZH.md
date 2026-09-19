@@ -74,7 +74,7 @@ Orin
 | 节点 | 作用 | 源码/来源 |
 | --- | --- | --- |
 | `/navigation_command_gate` | 把 Nav2 的 SI 速度限幅并转换为 SDK 归一化速度；关闭或超时时发布零 | `src/fastlio_terrain_navigation/fastlio_terrain_navigation/navigation_command_gate.py` |
-| `/terrain_strategy_switcher` | 唯一允许调用实机 `Move()` 的节点；检查控制权、姿态、地形、急停和数据新鲜度 | Orin 工作空间中的独立包 `m1_terrain_strategy_switcher` |
+| `/terrain_strategy_switcher` | 唯一允许调用实机 `Move()` 的节点；检查控制权、姿态、地形、急停和数据新鲜度 | `deploy/orin/m1_terrain_strategy_switcher/` |
 | `/m1_navigation_monitor_web` | 网页开始/停止导航和单向急停；不发布速度 | `deploy/orin/m1_terrain_teleop_web/` |
 
 门控最大归一化输出为前进 `0.25`、横移 `0.25`、转向 `0.35`；换算参考值分别为

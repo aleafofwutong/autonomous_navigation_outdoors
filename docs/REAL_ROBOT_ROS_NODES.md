@@ -161,13 +161,13 @@ Repository-owned nodes and deployment entry points are:
 | `/navigation_command_gate` | `fastlio_terrain_navigation/navigation_command_gate` | `src/fastlio_terrain_navigation/fastlio_terrain_navigation/navigation_command_gate.py` |
 | `/red_boundary_follower` | `fastlio_terrain_navigation/red_boundary_follower` | `src/fastlio_terrain_navigation/fastlio_terrain_navigation/red_boundary_follower.py` |
 | `/ribbon_costmap_fuser` | `fastlio_terrain_navigation/ribbon_costmap_fuser` | `src/fastlio_terrain_navigation/fastlio_terrain_navigation/ribbon_costmap_fuser.py` |
+| `/terrain_strategy_switcher` | `m1_terrain_strategy_switcher/strategy_node` | `deploy/orin/m1_terrain_strategy_switcher/` |
 | `/m1_navigation_monitor_web` | `m1_terrain_teleop_web` | `deploy/orin/m1_terrain_teleop_web/` |
 | complete guarded stack | systemd/launch | `deploy/orin/start_m1_autonomy_stack.sh`, `launch/orin_exploration_preview.launch.py` |
 
-`/terrain_strategy_switcher` is supplied by the separately deployed
-`m1_terrain_strategy_switcher` package in the Orin workspace. This repository
-owns its service invocation and command contract, but not that package's
-source tree.
+`/terrain_strategy_switcher` is deployed from the tracked source tree above
+into the Orin workspace. It is the sole process allowed to forward navigation
+velocity to the vendor SDK.
 
 ## Verified runtime snapshot
 

@@ -1,0 +1,64 @@
+terrain_strategy_switcher:
+  ros__parameters:
+    sdk:
+      host: "192.168.168.168"
+      port: 8082
+      auto_connect: true
+      auto_take_control: false
+
+    runtime:
+      dry_run: true
+      move_rate_hz: 20.0
+      robot_state_stale_timeout_s: 2.5
+
+    input:
+      cmd_timeout_s: 0.30
+      terrain_timeout_s: 0.50
+
+    terrain:
+      min_confidence: 0.75
+
+    stair_entry:
+      trigger_distance_m: 1.00
+      debounce_s: 0.50
+
+    stair_exit:
+      debounce_s: 1.50
+
+    move_scale:
+      flat: 0.40
+      cobblestone: 0.20
+      stair: 0.15
+      # UNKNOWN keeps the posture but allows cautious motion; 0.0 would freeze
+      # the robot whenever perception flaps (e.g. uncalibrated COBBLESTONE).
+      unknown: 0.20
+
+    speed:
+      enforce_level: true
+      required_level: "SLOW"
+      set_timeout_ms: 2000
+
+    transition:
+      zero_line_threshold: 0.05
+      zero_translation_threshold: 0.05
+      zero_angle_threshold: 0.10
+      zero_speed_required_samples: 2
+      stop_timeout_s: 5.0
+      posture_send_timeout_ms: 2000
+      posture_ack_timeout_s: 2.0
+      motion_status_timeout_s: 8.0
+      posture_confirm_samples: 2
+      minimum_posture_command_interval_s: 3.0
+      accept_state_without_ack: false
+
+    safety:
+      # REMOTE is the only machine status verified on the real robot so far:
+      # 2026-09-17 gated StandUp and the 13-posture tour both ran with
+      # machine_status=REMOTE, zero faults, both estops RECOVER (SDK v0.2.2,
+      # RK3588 v0.3.3). SAFETY is excluded until its trigger is identified.
+      allowed_machine_status: ["REMOTE"]
+      block_on_fault_levels: ["FatalError", "Error"]
+      auto_stand_from_nonwalking: false
+
+    experimental:
+      allow_unvalidated_primitives: false
