@@ -256,3 +256,48 @@ def test_status_heartbeat_republishes_last_state():
     explorer._publish_status_heartbeat()
 
     assert published == ['navigating_to_frontier']
+
+
+def test_bootstrap_scan_rotates_in_place_when_no_safe_frontier_exists():
+    explorer = TerrainExplorer.__new__(TerrainExplorer)
+    explorer.grid = make_grid([[0] * 11 for _ in range(11)])
+    explorer.robot_x = 0.0
+    explorer.robot_y = 0.0
+    explorer.robot_yaw = 0.25
+    explorer.bootstrap_scan_attempts = 0
+    explorer.action_client = SimpleNamespace(server_is_ready=lambda: True)
+    values = {
+        'bootstrap_scan_enabled': True,
+        'bootstrap_scan_max_turns': 4,
+        'bootstrap_scan_yaw_step_rad': math.pi / 2.0,
+        'max_cost': 70,
+    }
+    explorer.get_parameter = lambda name: SimpleNamespace(
+        value=values[name]
+    )
+    sent = []
+    explorer._send_goal = lambda *args, **kwargs: sent.append(
+        (args, kwargs)
+    )
+    explorer._publish_status = lambda _status: None
+
+    assert explorer._try_bootstrap_scan()
+    assert explorer.bootstrap_scan_attempts == 1
+    args, kwargs = sent[0]
+    assert args == (0.0, 0.0, None)
+    assert kwargs['goal_kind'] == 'bootstrap_scan'
+    assert math.isclose(kwargs['yaw_override'], 0.25 + math.pi / 2.0)
+
+
+def test_bootstrap_scan_stops_after_bounded_number_of_turns():
+    explorer = TerrainExplorer.__new__(TerrainExplorer)
+    explorer.bootstrap_scan_attempts = 4
+    values = {
+        'bootstrap_scan_enabled': True,
+        'bootstrap_scan_max_turns': 4,
+    }
+    explorer.get_parameter = lambda name: SimpleNamespace(
+        value=values[name]
+    )
+
+    assert not explorer._try_bootstrap_scan()

@@ -37,3 +37,8 @@ def test_preview_runs_terrain_mapping_nav2_and_frontier_exploration():
     ):
         assert executable in SOURCE
     assert "package_share + '/launch/nav2_stack.launch.py'" in SOURCE
+
+
+def test_preview_excludes_indoor_ceiling_from_25d_overhang_layer():
+    assert "'max_relative_z': 1.20" in SOURCE
+    assert "'terrain_interpolation_radius': 0.80" in SOURCE

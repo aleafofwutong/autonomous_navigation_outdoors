@@ -379,6 +379,9 @@ class TerrainExplorer(Node):
         self.declare_parameter('minimum_known_cells', 100)
         self.declare_parameter('completion_confirmations', 5)
         self.declare_parameter('max_cost', 70)
+        self.declare_parameter('bootstrap_scan_enabled', True)
+        self.declare_parameter('bootstrap_scan_yaw_step_rad', math.pi / 2.0)
+        self.declare_parameter('bootstrap_scan_max_turns', 4)
         self.declare_parameter('enabled', True)
 
         map_qos = QoSProfile(
@@ -402,11 +405,13 @@ class TerrainExplorer(Node):
         self.goal_request_started = 0.0
         self.goal_started = 0.0
         self.goal_target: Optional[Tuple[float, float]] = None
+        self.goal_kind: Optional[str] = None
         self.goal_known_start = 0
         self.last_plan_time = 0.0
         self.visited_goals: List[Tuple[float, float]] = []
         self.failed_goals: List[Tuple[float, float]] = []
         self.no_candidate_cycles = 0
+        self.bootstrap_scan_attempts = 0
         self.exploration_complete = False
         self.completion_known_cells = 0
         self.last_status = ''
@@ -503,6 +508,7 @@ class TerrainExplorer(Node):
         self.enabled = requested
         if requested:
             self.no_candidate_cycles = 0
+            self.bootstrap_scan_attempts = 0
             self.last_plan_time = 0.0
             self._set_complete(False)
             self._publish_status(
@@ -626,6 +632,7 @@ class TerrainExplorer(Node):
             self._handle_no_candidates(bool(unexcluded))
             return
         self.no_candidate_cycles = 0
+        self.bootstrap_scan_attempts = 0
         _score, _negative_distance, row, column = candidates[0]
         x, y = _map_point(self.grid, row, column)
         self._send_goal(x, y, candidates[0])
@@ -644,6 +651,8 @@ class TerrainExplorer(Node):
         has_unknown = any(value < 0 for value in self.grid.data)
         if has_unknown and not safe_frontiers_exhausted:
             self.no_candidate_cycles = 0
+            if self._try_bootstrap_scan():
+                return
             clearance = float(
                 self.get_parameter('frontier_clearance_m').value
             )
@@ -667,11 +676,63 @@ class TerrainExplorer(Node):
                 'exploration complete: %d terrain cells observed' % known
             )
 
-    def _send_goal(self, x: float, y: float, candidate: Candidate):
+    def _try_bootstrap_scan(self) -> bool:
+        if not bool(
+            self.get_parameter('bootstrap_scan_enabled').value
+        ):
+            return False
+        maximum = max(
+            0,
+            int(self.get_parameter('bootstrap_scan_max_turns').value),
+        )
+        if self.bootstrap_scan_attempts >= maximum:
+            return False
+        if not point_is_traversable(
+            self.grid,
+            self.robot_x,
+            self.robot_y,
+            int(self.get_parameter('max_cost').value),
+            0.0,
+        ):
+            self._publish_status(
+                'bootstrap scan blocked: robot cell is not traversable'
+            )
+            return False
+        if not self.action_client.server_is_ready():
+            self._publish_status('waiting_for_nav2_action_server')
+            return True
+        step = float(
+            self.get_parameter('bootstrap_scan_yaw_step_rad').value
+        )
+        self.bootstrap_scan_attempts += 1
+        yaw = math.atan2(
+            math.sin(self.robot_yaw + step),
+            math.cos(self.robot_yaw + step),
+        )
+        self._send_goal(
+            self.robot_x,
+            self.robot_y,
+            None,
+            yaw_override=yaw,
+            goal_kind='bootstrap_scan',
+        )
+        return True
+
+    def _send_goal(
+        self,
+        x: float,
+        y: float,
+        candidate: Optional[Candidate],
+        yaw_override: Optional[float] = None,
+        goal_kind: str = 'frontier',
+    ):
         if not self.action_client.server_is_ready():
             self._publish_status('waiting_for_nav2_action_server')
             return
-        yaw = math.atan2(y - self.robot_y, x - self.robot_x)
+        yaw = (
+            math.atan2(y - self.robot_y, x - self.robot_x)
+            if yaw_override is None else yaw_override
+        )
         goal = NavigateToPose.Goal()
         goal.pose.header.frame_id = self.grid.header.frame_id or 'map'
         goal.pose.header.stamp = self.get_clock().now().to_msg()
@@ -681,6 +742,7 @@ class TerrainExplorer(Node):
             z=math.sin(yaw * 0.5), w=math.cos(yaw * 0.5)
         )
         self.goal_target = (x, y)
+        self.goal_kind = goal_kind
         self.goal_known_start = known_cell_count(self.grid)
         self.goal_request_started = time.monotonic()
         self.goal_request_future = self.action_client.send_goal_async(
@@ -689,10 +751,20 @@ class TerrainExplorer(Node):
         self.goal_request_future.add_done_callback(
             self._goal_response_callback
         )
-        self._publish_status(
-            'sending frontier goal x=%.2f y=%.2f score=%.2f path=%.2f m'
-            % (x, y, candidate[0], -candidate[1])
-        )
+        if goal_kind == 'bootstrap_scan':
+            maximum = int(
+                self.get_parameter('bootstrap_scan_max_turns').value
+            )
+            self._publish_status(
+                'bootstrap scan turn %d/%d toward yaw %.2f rad'
+                % (self.bootstrap_scan_attempts, maximum, yaw)
+            )
+        else:
+            self._publish_status(
+                'sending frontier goal x=%.2f y=%.2f '
+                'score=%.2f path=%.2f m'
+                % (x, y, candidate[0], -candidate[1])
+            )
 
     def _cancel_active_goal(self, reason: str):
         self.cancel_pending = True
@@ -727,7 +799,11 @@ class TerrainExplorer(Node):
             return
         if not goal_handle.accepted:
             if self.enabled:
-                self._publish_status('frontier goal rejected')
+                self._publish_status(
+                    'bootstrap scan rejected'
+                    if self.goal_kind == 'bootstrap_scan'
+                    else 'frontier goal rejected'
+                )
                 self._record_failed_goal(False)
             else:
                 self.goal_target = None
@@ -759,6 +835,11 @@ class TerrainExplorer(Node):
         succeeded = status == GoalStatus.STATUS_SUCCEEDED
         if not self.enabled:
             self._publish_status('disabled')
+        elif self.goal_kind == 'bootstrap_scan':
+            self._publish_status(
+                'bootstrap scan finished: status=%d map_gain=%d'
+                % (status, gain)
+            )
         elif succeeded and gain >= minimum_gain:
             if self.goal_target is not None:
                 self.visited_goals.append(self.goal_target)
@@ -774,11 +855,12 @@ class TerrainExplorer(Node):
         self.active_goal = None
         self.cancel_pending = False
         self.goal_target = None
+        self.goal_kind = None
         self.goal_started = 0.0
         self.last_plan_time = 0.0
 
     def _record_failed_goal(self, stagnant: bool):
-        if self.goal_target is None:
+        if self.goal_target is None or self.goal_kind != 'frontier':
             return
         self.failed_goals.append(self.goal_target)
         if stagnant:

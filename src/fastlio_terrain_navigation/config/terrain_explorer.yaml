@@ -21,3 +21,6 @@ terrain_explorer:
     minimum_known_cells: 100
     completion_confirmations: 5
     max_cost: 70
+    bootstrap_scan_enabled: true
+    bootstrap_scan_yaw_step_rad: 1.5708
+    bootstrap_scan_max_turns: 4

@@ -90,6 +90,13 @@ def generate_launch_description():
                     'sensor_offset_x': 0.36615,
                     'sensor_offset_y': 0.0,
                     'sensor_offset_z': 0.0,
+                    # Indoor ceiling returns overlap the floor in a 2.5D
+                    # cell. Exclude high overhead structure while retaining
+                    # low beams and obstacles within the robot envelope.
+                    'max_relative_z': 1.20,
+                    # Close the X30 ground-return blind ring only when it is
+                    # enclosed by measured terrain of a consistent height.
+                    'terrain_interpolation_radius': 0.80,
                     'pose_sync_tolerance_s': 0.35,
                     'publish_grid_map': False,
                 },
