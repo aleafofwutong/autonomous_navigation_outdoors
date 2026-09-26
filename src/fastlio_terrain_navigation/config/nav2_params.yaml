@@ -298,6 +298,13 @@ planner_server:
       # The Nav2 inflation value is a distance-to-edge field. A strong weight
       # makes the surface search prefer the middle of high ground and bridges.
       cost_weight: 8.0
+      # In addition to Nav2's short collision inflation, use the actual hard
+      # terrain edge distance. This keeps the center point at least one padded
+      # body radius from an edge and pulls narrow/high routes toward their
+      # medial axis over the full reliable lidar staging distance.
+      minimum_clearance: 0.55
+      preferred_clearance: 1.20
+      clearance_weight: 8.0
       slope_weight: 1.5
       roughness_weight: 1.0
       step_weight: 1.5

@@ -436,25 +436,26 @@ ros2 launch fastlio_terrain_navigation terrain_demo.launch.py exploration:=true
 
 It sends ordinary `NavigateToPose` goals to the same Nav2 action as RViz. The
 goal is always selected from known, non-lethal cells and is at least
-`frontier_clearance_m` (default 0.60 m) from the unknown boundary; an unseen
-map edge is never treated as a traversable target. Candidate reachability also
-applies a one-cell `path_clearance_m` prefilter (default 0.10 m). Nav2 remains
-the collision-safety authority and checks the complete padded rectangular
-footprint, so the body margin is not applied twice to narrow valid routes.
-Current heading is a ranking preference only; it reduces unnecessary initial
-turning without changing which terrain is considered known or traversable.
+`frontier_clearance_m` (default 1.20 m) from the unknown boundary; an unseen
+map edge is never treated as a traversable target. Candidate reachability and
+the Surface3D planner both erode hard edges by 0.55 m. Surface3D additionally
+penalizes the 1.20 m band inside cliffs, obstacles and unknown terrain, so a
+narrow bridge or raised route converges on its medial axis instead of merely
+skimming the collision inflation radius. Current heading, reverse motion and
+edge clearance are ranking costs; they do not make unknown terrain traversable.
 An active frontier must fail five consecutive safety checks before it is
 canceled, preventing a single changing lidar cell from interrupting progress.
 Bootstrap rotation is still footprint collision-checked by Nav2, but is not
 mistaken for a frontier staging goal by that extra check.
 
 The explorer repeatedly moves to reachable staging cells with the highest
-nearby unknown-area gain. Visited frontiers remain excluded. Failed or stagnant
-goals are excluded for `failed_goal_cooldown_s` (45 seconds by default), then
-become eligible again after new scans have had time to change the map. A failed
-goal never contributes to the completion confirmation counter. Candidate
-history is applied to one ranked frontier set, so the distance fields are not
-rebuilt for each exclusion class. Watch its latched state with:
+nearby unknown-area gain. Visited goals and the actually driven corridor remain
+excluded, preventing repeated passes along an already mapped boundary. Failed
+or stagnant sectors use a wider exclusion for 300 seconds by default instead of
+being retried during the same mapping pass. A failed goal never contributes to
+the completion confirmation counter. Candidate history is applied to one
+ranked frontier set, so the distance fields are not rebuilt for each exclusion
+class. Watch its latched state with:
 
 ```bash
 ros2 topic echo /terrain_explorer/status

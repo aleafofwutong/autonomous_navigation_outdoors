@@ -10,10 +10,10 @@ terrain_explorer:
     # occlusion are not reliable enough to use its 12 m maximum range here.
     frontier_clearance_m: 1.20
     # Keep goals outside the padded body radius and erode the connectivity map
-    # by the approximate 0.35 m horizontal body radius. Narrow passages then
+    # by the same 0.55 m hard clearance used by Surface3D. Narrow passages then
     # collapse toward their medial axis instead of pulling the robot to an edge.
     obstacle_clearance_m: 0.55
-    path_clearance_m: 0.35
+    path_clearance_m: 0.55
     information_radius_m: 2.0
     distance_penalty: 0.35
     # Continue along the currently followed contour. A reverse goal remains
@@ -38,11 +38,11 @@ terrain_explorer:
     route_exclusion_radius_m: 1.10
     route_sample_spacing_m: 0.50
     max_route_history_points: 2000
-    failed_goal_radius_m: 1.75
-    stagnant_goal_radius_m: 2.50
-    # Failed frontiers are retried after new scans have had time to update the
-    # map; a permanent exclusion can falsely terminate a reachable mission.
-    failed_goal_cooldown_s: 45.0
+    failed_goal_radius_m: 2.50
+    stagnant_goal_radius_m: 3.00
+    # Do not cycle through the same boundary sector during one mapping pass.
+    # A long mission may retry it after the map has changed substantially.
+    failed_goal_cooldown_s: 300.0
     min_map_gain_cells: 25
     minimum_known_cells: 100
     completion_confirmations: 8

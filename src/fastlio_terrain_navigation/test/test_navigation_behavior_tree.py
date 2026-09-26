@@ -96,7 +96,7 @@ def test_real_frontier_prefilter_does_not_duplicate_nav2_footprint_margin():
 
     assert parameters['frontier_clearance_m'] >= 1.20
     assert parameters['obstacle_clearance_m'] >= 0.55
-    assert parameters['path_clearance_m'] >= 0.35
+    assert parameters['path_clearance_m'] >= 0.55
     assert parameters['centerline_weight'] > 0.0
     assert parameters['route_exclusion_radius_m'] > 0.0
     assert parameters['goal_unsafe_confirmations'] >= 5
@@ -136,6 +136,9 @@ def test_surface_3d_is_default_and_uses_all_terrain_layers():
     assert surface['max_slope_deg'] == 35.0
     assert surface['max_step_height'] == 0.35
     assert surface['require_terrain_layers'] is True
+    assert surface['minimum_clearance'] >= 0.55
+    assert surface['preferred_clearance'] >= 1.20
+    assert surface['clearance_weight'] > 0.0
     for topic in ('elevation_topic', 'slope_topic', 'roughness_topic', 'step_topic'):
         assert surface[topic].startswith('/terrain_map/')
 

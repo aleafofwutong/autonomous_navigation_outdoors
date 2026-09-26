@@ -67,9 +67,11 @@ TEST(SurfaceAStarCore, DetoursAroundUnsafeVerticalTransition)
 
   ASSERT_FALSE(path.empty());
   EXPECT_EQ(std::find(path.begin(), path.end(), blocked), path.end());
-  EXPECT_TRUE(std::any_of(path.begin(), path.end(), [&grid](std::size_t index) {
-    return index / grid.width != 2;
-  }));
+  EXPECT_TRUE(
+    std::any_of(
+      path.begin(), path.end(), [&grid](std::size_t index) {
+        return index / grid.width != 2;
+      }));
 }
 
 TEST(SurfaceAStarCore, DoesNotCutDiagonalObstacleCorners)
@@ -126,9 +128,53 @@ TEST(SurfaceAStarCore, PrefersCenterOfInflatedNarrowCorridor)
   const auto path = plan_surface_path(grid, start, goal, config);
 
   ASSERT_FALSE(path.empty());
-  EXPECT_TRUE(std::any_of(path.begin(), path.end(), [&grid](std::size_t index) {
-    return index / grid.width == 2;
-  }));
+  EXPECT_TRUE(
+    std::any_of(
+      path.begin(), path.end(), [&grid](std::size_t index) {
+        return index / grid.width == 2;
+      }));
+}
+
+TEST(SurfaceAStarCore, UsesHardEdgeDistanceToFollowCorridorCenter)
+{
+  auto grid = flat_grid(15, 7);
+  SurfaceAStarConfig config;
+  config.minimum_clearance = 0.09;
+  config.preferred_clearance = 0.30;
+  config.clearance_weight = 12.0;
+  for (std::size_t x = 0; x < grid.width; ++x) {
+    grid.costs[x] = 254;
+    grid.costs[6 * grid.width + x] = 254;
+  }
+  const auto start = grid.width;
+  const auto goal = grid.width + grid.width - 1;
+
+  const auto path = plan_surface_path(grid, start, goal, config);
+
+  ASSERT_FALSE(path.empty());
+  EXPECT_TRUE(
+    std::any_of(
+      path.begin(), path.end(), [&grid](std::size_t index) {
+        return index / grid.width == 3;
+      }));
+}
+
+TEST(SurfaceAStarCore, RejectsGoalInsideHardEdgeInset)
+{
+  auto grid = flat_grid(9, 7);
+  SurfaceAStarConfig config;
+  config.minimum_clearance = 0.20;
+  config.preferred_clearance = 0.30;
+  config.clearance_weight = 8.0;
+  for (std::size_t x = 0; x < grid.width; ++x) {
+    grid.costs[x] = 254;
+    grid.costs[6 * grid.width + x] = 254;
+  }
+
+  const auto path = plan_surface_path(
+    grid, 3 * grid.width, grid.width + grid.width - 1, config);
+
+  EXPECT_TRUE(path.empty());
 }
 
 TEST(SurfaceAStarCore, RequiresCompleteTerrainLayersByDefault)

@@ -52,6 +52,54 @@ double heuristic(const SurfaceGrid & grid, std::size_t from, std::size_t goal)
   return std::sqrt(dx * dx + dy * dy + dz * dz);
 }
 
+std::vector<double> hard_hazard_clearance(
+  const SurfaceGrid & grid, const SurfaceAStarConfig & config)
+{
+  const auto size = grid.width * grid.height;
+  std::vector<double> distance(size, std::numeric_limits<double>::infinity());
+  using QueueEntry = std::pair<double, std::size_t>;
+  std::priority_queue<QueueEntry, std::vector<QueueEntry>, std::greater<QueueEntry>> open;
+  for (std::size_t index = 0; index < size; ++index) {
+    const auto cost = grid.costs[index];
+    const bool hard_cost = (!config.allow_unknown && cost == kUnknownCost) ||
+      (cost != kUnknownCost && cost >= 254);
+    if (hard_cost || !surface_geometry_is_traversable(grid, index, config)) {
+      distance[index] = 0.0;
+      open.emplace(0.0, index);
+    }
+  }
+  const std::array<std::pair<int, int>, 8> neighbors{{
+    {-1, -1}, {0, -1}, {1, -1}, {-1, 0},
+    {1, 0}, {-1, 1}, {0, 1}, {1, 1}}};
+  while (!open.empty()) {
+    const auto [current_distance, current] = open.top();
+    open.pop();
+    if (current_distance > distance[current]) {
+      continue;
+    }
+    const int current_x = static_cast<int>(current % grid.width);
+    const int current_y = static_cast<int>(current / grid.width);
+    for (const auto & [dx, dy] : neighbors) {
+      const int next_x = current_x + dx;
+      const int next_y = current_y + dy;
+      if (next_x < 0 || next_y < 0 ||
+        next_x >= static_cast<int>(grid.width) ||
+        next_y >= static_cast<int>(grid.height))
+      {
+        continue;
+      }
+      const auto next = static_cast<std::size_t>(next_y) * grid.width +
+        static_cast<std::size_t>(next_x);
+      const double candidate = current_distance + grid.resolution * std::hypot(dx, dy);
+      if (candidate < distance[next]) {
+        distance[next] = candidate;
+        open.emplace(candidate, next);
+      }
+    }
+  }
+  return distance;
+}
+
 bool transition_is_traversable(
   const SurfaceGrid & grid, std::size_t from, std::size_t to,
   int dx, int dy, const SurfaceAStarConfig & config)
@@ -121,6 +169,13 @@ std::vector<std::size_t> plan_surface_path(
   std::size_t goal_index, const SurfaceAStarConfig & config)
 {
   validate_grid(grid);
+  if (config.minimum_clearance < 0.0 || config.preferred_clearance < 0.0 ||
+    config.clearance_weight < 0.0 ||
+    (config.preferred_clearance > 0.0 &&
+    config.preferred_clearance < config.minimum_clearance))
+  {
+    throw std::invalid_argument("surface clearance configuration is invalid");
+  }
   const auto size = grid.width * grid.height;
   if (start_index >= size || goal_index >= size ||
     !surface_cell_is_traversable(grid, start_index, config) ||
@@ -130,6 +185,11 @@ std::vector<std::size_t> plan_surface_path(
   }
   if (start_index == goal_index) {
     return {start_index};
+  }
+
+  const auto clearance = hard_hazard_clearance(grid, config);
+  if (clearance[goal_index] < config.minimum_clearance) {
+    return {};
   }
 
   using QueueEntry = std::pair<double, std::size_t>;
@@ -172,6 +232,13 @@ std::vector<std::size_t> plan_surface_path(
       {
         continue;
       }
+      if (clearance[next] < config.minimum_clearance &&
+        clearance[next] + 1e-9 < clearance[current])
+      {
+        // A robot already inside the inset band may monotonically retreat to
+        // safety, but a new route may never move closer to the hard edge.
+        continue;
+      }
       if (dx != 0 && dy != 0) {
         const auto horizontal = static_cast<std::size_t>(current_y) * grid.width +
           static_cast<std::size_t>(next_x);
@@ -190,6 +257,16 @@ std::vector<std::size_t> plan_surface_path(
       const double map_cost = grid.costs[next] == kUnknownCost ? 1.0 :
         static_cast<double>(grid.costs[next]) /
         std::max(1.0, static_cast<double>(config.lethal_cost - 1));
+      double clearance_penalty = 0.0;
+      if (config.preferred_clearance > 0.0 &&
+        std::isfinite(clearance[next]) &&
+        clearance[next] < config.preferred_clearance)
+      {
+        const double deficit =
+          (config.preferred_clearance - clearance[next]) /
+          config.preferred_clearance;
+        clearance_penalty = config.clearance_weight * deficit * deficit;
+      }
       const double terrain_factor = 1.0 +
         config.cost_weight * map_cost +
         config.slope_weight * normalized_layer_cost(
@@ -197,7 +274,8 @@ std::vector<std::size_t> plan_surface_path(
         config.roughness_weight * normalized_layer_cost(
         grid.roughness.empty() ? NAN : grid.roughness[next], config.maximum_roughness) +
         config.step_weight * normalized_layer_cost(
-        grid.step.empty() ? NAN : grid.step[next], config.maximum_step_height);
+        grid.step.empty() ? NAN : grid.step[next], config.maximum_step_height) +
+        clearance_penalty;
       const double candidate = distance[current] + spatial * terrain_factor;
       if (candidate < distance[next]) {
         distance[next] = candidate;

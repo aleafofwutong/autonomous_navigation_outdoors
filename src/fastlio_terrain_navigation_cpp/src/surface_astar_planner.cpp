@@ -76,6 +76,9 @@ void SurfaceAStarPlanner::configure(
   declare("slope_weight", 1.5);
   declare("roughness_weight", 1.0);
   declare("step_weight", 1.5);
+  declare("minimum_clearance", 0.0);
+  declare("preferred_clearance", 0.0);
+  declare("clearance_weight", 0.0);
   declare("max_iterations", 1000000);
   declare("maximum_traversable_cost", 180);
   declare("allow_inflated_start_escape", true);
@@ -83,7 +86,6 @@ void SurfaceAStarPlanner::configure(
   declare("require_terrain_layers", true);
 
   tolerance_ = node->get_parameter(name_ + ".tolerance").as_double();
-  path_z_offset_ = node->get_parameter(name_ + ".path_z_offset").as_double();
   config_.maximum_slope_degrees =
     node->get_parameter(name_ + ".max_slope_deg").as_double();
   config_.maximum_step_height =
@@ -95,6 +97,12 @@ void SurfaceAStarPlanner::configure(
   config_.roughness_weight =
     node->get_parameter(name_ + ".roughness_weight").as_double();
   config_.step_weight = node->get_parameter(name_ + ".step_weight").as_double();
+  config_.minimum_clearance =
+    node->get_parameter(name_ + ".minimum_clearance").as_double();
+  config_.preferred_clearance =
+    node->get_parameter(name_ + ".preferred_clearance").as_double();
+  config_.clearance_weight =
+    node->get_parameter(name_ + ".clearance_weight").as_double();
   config_.maximum_iterations = static_cast<std::size_t>(std::max<std::int64_t>(
       1, node->get_parameter(name_ + ".max_iterations").as_int()));
   config_.lethal_cost = static_cast<std::uint8_t>(std::clamp<std::int64_t>(
@@ -272,35 +280,6 @@ std::size_t SurfaceAStarPlanner::nearest_traversable_goal(
   return best;
 }
 
-geometry_msgs::msg::Quaternion SurfaceAStarPlanner::terrain_orientation(
-  const SurfaceGrid & grid, std::size_t index, double yaw) const
-{
-  const int x = static_cast<int>(index % grid.width);
-  const int y = static_cast<int>(index / grid.width);
-  const auto elevation = [&grid](int cell_x, int cell_y, float fallback) {
-      if (cell_x < 0 || cell_y < 0 ||
-        cell_x >= static_cast<int>(grid.width) || cell_y >= static_cast<int>(grid.height))
-      {
-        return fallback;
-      }
-      const float value = grid.elevation[
-        static_cast<std::size_t>(cell_y) * grid.width + cell_x];
-      return std::isfinite(value) ? value : fallback;
-    };
-  const float center = grid.elevation[index];
-  const double dz_dx = (
-    elevation(x + 1, y, center) - elevation(x - 1, y, center)) /
-    (2.0 * grid.resolution);
-  const double dz_dy = (
-    elevation(x, y + 1, center) - elevation(x, y - 1, center)) /
-    (2.0 * grid.resolution);
-  const double forward_slope = dz_dx * std::cos(yaw) + dz_dy * std::sin(yaw);
-  const double lateral_slope = -dz_dx * std::sin(yaw) + dz_dy * std::cos(yaw);
-  tf2::Quaternion quaternion;
-  quaternion.setRPY(std::atan(lateral_slope), -std::atan(forward_slope), yaw);
-  return tf2::toMsg(quaternion);
-}
-
 nav_msgs::msg::Path SurfaceAStarPlanner::createPlan(
   const geometry_msgs::msg::PoseStamped & start,
   const geometry_msgs::msg::PoseStamped & goal)
@@ -416,8 +395,13 @@ nav_msgs::msg::Path SurfaceAStarPlanner::createPlan(
     pose.header = path.header;
     pose.pose.position.x = x;
     pose.pose.position.y = y;
-    pose.pose.position.z = grid.elevation[index] + path_z_offset_;
-    pose.pose.orientation = terrain_orientation(grid, index, yaw);
+    // Nav2 controllers operate in SE(2). Keep their contract planar and let
+    // terrain_path_projector publish the corresponding z/roll/pitch path for
+    // RViz and downstream 3D consumers.
+    tf2::Quaternion planar_orientation;
+    planar_orientation.setRPY(0.0, 0.0, yaw);
+    pose.pose.position.z = 0.0;
+    pose.pose.orientation = tf2::toMsg(planar_orientation);
     path.poses.push_back(std::move(pose));
   }
   RCLCPP_INFO(

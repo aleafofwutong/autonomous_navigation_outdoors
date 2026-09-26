@@ -45,11 +45,6 @@ private:
     const SurfaceGrid & grid,
     unsigned int requested_x,
     unsigned int requested_y) const;
-  geometry_msgs::msg::Quaternion terrain_orientation(
-    const SurfaceGrid & grid,
-    std::size_t index,
-    double yaw) const;
-
   rclcpp_lifecycle::LifecycleNode::WeakPtr node_;
   std::string name_;
   std::string global_frame_;
@@ -58,7 +53,6 @@ private:
   nav2_costmap_2d::Costmap2D * costmap_{nullptr};
   SurfaceAStarConfig config_;
   double tolerance_{0.30};
-  double path_z_offset_{0.04};
   bool allow_inflated_start_escape_{true};
 
   std::mutex layers_mutex_;

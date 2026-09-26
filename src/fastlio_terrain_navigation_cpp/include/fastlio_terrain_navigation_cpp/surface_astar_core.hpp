@@ -31,6 +31,13 @@ struct SurfaceAStarConfig
   double slope_weight{1.5};
   double roughness_weight{1.0};
   double step_weight{1.5};
+  // Keep the route away from cliffs, hard obstacles and the measured/unknown
+  // boundary. The minimum is a hard center-point clearance; the preferred
+  // distance adds a smooth medial-axis bias without making wide open areas
+  // artificially expensive.
+  double minimum_clearance{0.0};
+  double preferred_clearance{0.0};
+  double clearance_weight{0.0};
   std::size_t maximum_iterations{1000000};
   // Reject the high-cost inflation band before the robot footprint reaches a
   // terrain edge. Values at or above this threshold are not expanded by A*.
