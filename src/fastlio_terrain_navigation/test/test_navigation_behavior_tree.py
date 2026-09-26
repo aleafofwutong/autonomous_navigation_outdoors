@@ -122,6 +122,27 @@ def test_global_planners_preserve_requested_goal_orientation():
         assert planner[plugin_name]['use_final_approach_orientation'] is False
 
 
+def test_surface_3d_is_default_and_uses_all_terrain_layers():
+    parameters = yaml.safe_load(NAV2_PARAMS.read_text(encoding='utf-8'))
+    planner = parameters['planner_server']['ros__parameters']
+    surface = planner['Surface3D']
+
+    assert planner['planner_plugins'][0] == 'Surface3D'
+    assert surface['plugin'] == (
+        'fastlio_terrain_navigation_cpp/SurfaceAStarPlanner'
+    )
+    assert surface['max_slope_deg'] == 35.0
+    assert surface['max_step_height'] == 0.35
+    assert surface['require_terrain_layers'] is True
+    for topic in ('elevation_topic', 'slope_topic', 'roughness_topic', 'step_topic'):
+        assert surface[topic].startswith('/terrain_map/')
+
+    for tree in (NAV_TO_POSE_TREE, NAV_THROUGH_POSES_TREE):
+        root = ET.parse(tree).getroot()
+        selector = root.find('.//PlannerSelector')
+        assert selector.attrib['default_planner'] == 'Surface3D'
+
+
 def test_mppi_has_turn_horizon_and_dwb_fallback():
     parameters = yaml.safe_load(NAV2_PARAMS.read_text(encoding='utf-8'))
     controller = parameters['controller_server']['ros__parameters']

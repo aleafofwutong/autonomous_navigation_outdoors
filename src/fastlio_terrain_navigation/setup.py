@@ -25,7 +25,7 @@ setup(
     zip_safe=True,
     maintainer='TsingYun-RoboMaster',
     maintainer_email='TODO@example.com',
-    description='Standalone FAST-LIO 2.5D terrain mapping and Nav2 navigation.',
+    description='FAST-LIO mapping and surface-constrained 3D Nav2 navigation.',
     license='Apache-2.0',
     tests_require=['pytest'],
     entry_points={

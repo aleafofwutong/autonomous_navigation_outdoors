@@ -6,7 +6,7 @@ name = 'm1_terrain_teleop_web'
 setup(name=name, version='0.1.0', packages=[name],
       data_files=[('share/ament_index/resource_index/packages', ['resource/' + name]),
                   ('share/' + name, ['package.xml', 'requirements-teleop.txt']),
-                  ('share/' + name + '/config', glob('config/*.yaml')),
+                  ('share/' + name + '/config', glob('config/*')),
                   ('share/' + name + '/launch', glob('launch/*.launch.py')),
                   ('share/' + name + '/static', glob('static/*'))],
       install_requires=['setuptools'], tests_require=['pytest'], zip_safe=True,

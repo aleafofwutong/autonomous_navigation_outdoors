@@ -74,7 +74,10 @@ class TerrainMapper(Node):
         self.declare_parameter('max_relative_z', 2.5)
         self.declare_parameter('self_filter_radius', 0.45)
         self.declare_parameter('footprint_fill_radius', 0.43)
+        self.declare_parameter('footprint_length', 0.68)
+        self.declare_parameter('footprint_width', 0.60)
         self.declare_parameter('footprint_fill_sample_radius', 1.50)
+        self.declare_parameter('footprint_escape_slope_margin_deg', 3.0)
         self.declare_parameter('terrain_interpolation_radius', 0.40)
         self.declare_parameter('sensor_offset_x', 0.0)
         self.declare_parameter('sensor_offset_y', 0.0)
@@ -491,14 +494,26 @@ class TerrainMapper(Node):
             touched = self.grid.update(denoised, recompute=False)
         # The body/self-filter region is intentionally unobserved. Fill only
         # the currently occupied footprint so it cannot become a false cliff.
-        repaired = self.grid.fill_robot_footprint(
+        footprint_length = float(
+            self.get_parameter('footprint_length').value
+        )
+        footprint_width = float(
+            self.get_parameter('footprint_width').value
+        )
+        yaw = math.atan2(
+            float(body_to_map_rotation[1, 0]),
+            float(body_to_map_rotation[0, 0]),
+        )
+        repaired = self.grid.fill_robot_footprint_box(
             float(robot_position[0]),
             float(robot_position[1]),
-            float(self.get_parameter('footprint_fill_radius').value)
-            + self.grid.resolution / math.sqrt(2.0),
+            yaw,
+            footprint_length / 2.0,
+            footprint_width / 2.0,
             sample_radius=float(
                 self.get_parameter('footprint_fill_sample_radius').value
             ),
+            cell_intersection_margin=self.grid.resolution / math.sqrt(2.0),
             recompute=False,
         )
         interpolated = self.grid.interpolate_small_gaps(
@@ -507,6 +522,19 @@ class TerrainMapper(Node):
         )
         if touched or repaired or interpolated:
             self.grid.recompute_layers()
+        self.grid.allow_robot_footprint_slope_escape_box(
+            float(robot_position[0]),
+            float(robot_position[1]),
+            yaw,
+            footprint_length / 2.0,
+            footprint_width / 2.0,
+            float(
+                self.get_parameter(
+                    'footprint_escape_slope_margin_deg'
+                ).value
+            ),
+            cell_intersection_margin=self.grid.resolution / math.sqrt(2.0),
+        )
         self.cloud_count += 1
         publish_every = max(
             1, int(self.get_parameter('publish_every_n_clouds').value)

@@ -15,10 +15,18 @@ endif()
 
 find_package(ament_cmake REQUIRED)
 find_package(builtin_interfaces REQUIRED)
+find_package(geometry_msgs REQUIRED)
+find_package(nav2_core REQUIRED)
+find_package(nav2_costmap_2d REQUIRED)
+find_package(nav2_util REQUIRED)
 find_package(nav_msgs REQUIRED)
+find_package(pluginlib REQUIRED)
 find_package(rclcpp REQUIRED)
+find_package(rclcpp_lifecycle REQUIRED)
 find_package(sensor_msgs REQUIRED)
 find_package(std_msgs REQUIRED)
+find_package(tf2 REQUIRED)
+find_package(tf2_geometry_msgs REQUIRED)
 
 add_library(sensor_gateway_core
   src/sensor_gateway_core.cpp
@@ -26,6 +34,14 @@ add_library(sensor_gateway_core
 
 add_library(terrain_perception_core
   src/terrain_perception_core.cpp
+)
+add_library(surface_astar_core
+  src/surface_astar_core.cpp
+)
+set_target_properties(surface_astar_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
+target_include_directories(surface_astar_core PUBLIC
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+  $<INSTALL_INTERFACE:include>
 )
 target_include_directories(terrain_perception_core PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
@@ -43,6 +59,30 @@ ament_target_dependencies(sensor_gateway_core
   builtin_interfaces
   sensor_msgs
 )
+
+add_library(surface_astar_planner SHARED
+  src/surface_astar_planner.cpp
+)
+target_link_libraries(surface_astar_planner surface_astar_core)
+target_include_directories(surface_astar_planner PUBLIC
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+  $<INSTALL_INTERFACE:include>
+)
+ament_target_dependencies(surface_astar_planner
+  geometry_msgs
+  nav2_core
+  nav2_costmap_2d
+  nav2_util
+  nav_msgs
+  pluginlib
+  rclcpp
+  rclcpp_lifecycle
+  sensor_msgs
+  tf2
+  tf2_geometry_msgs
+)
+pluginlib_export_plugin_description_file(
+  nav2_core surface_astar_planner_plugin.xml)
 
 add_executable(sensor_gateway
   src/sensor_gateway_node.cpp
@@ -91,6 +131,8 @@ ament_target_dependencies(local_terrain_map
 install(TARGETS
   sensor_gateway_core
   terrain_perception_core
+  surface_astar_core
+  surface_astar_planner
   sensor_gateway
   semantic_cloud_register
   ribbon_lidar_fusion
@@ -101,7 +143,7 @@ install(TARGETS
 )
 install(DIRECTORY include/ DESTINATION include)
 install(DIRECTORY config launch DESTINATION share/${PROJECT_NAME})
-install(FILES README.md DESTINATION share/${PROJECT_NAME})
+install(FILES README.md surface_astar_planner_plugin.xml DESTINATION share/${PROJECT_NAME})
 
 if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)
@@ -125,9 +167,18 @@ if(BUILD_TESTING)
       sensor_msgs
     )
   endif()
+  ament_add_gtest(test_surface_astar_core
+    test/test_surface_astar_core.cpp
+  )
+  if(TARGET test_surface_astar_core)
+    target_link_libraries(test_surface_astar_core surface_astar_core)
+  endif()
 endif()
 
 ament_export_include_directories(include)
-ament_export_libraries(sensor_gateway_core terrain_perception_core)
-ament_export_dependencies(builtin_interfaces nav_msgs sensor_msgs)
+ament_export_libraries(
+  sensor_gateway_core terrain_perception_core surface_astar_core surface_astar_planner)
+ament_export_dependencies(
+  builtin_interfaces geometry_msgs nav2_core nav2_costmap_2d nav2_util nav_msgs
+  pluginlib rclcpp rclcpp_lifecycle sensor_msgs tf2 tf2_geometry_msgs)
 ament_package()

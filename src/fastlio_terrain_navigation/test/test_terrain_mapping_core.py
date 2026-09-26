@@ -227,6 +227,119 @@ def test_robot_footprint_preserves_real_overhang_span():
     assert grid.cost[row, column] == LETHAL_COST
 
 
+def test_robot_footprint_softens_only_slight_slope_threshold_noise():
+    grid = make_grid()
+    set_surface(grid, np.zeros((11, 11), dtype=np.float32))
+    row, column = grid.world_to_cell(0.55, 0.55)
+    grid.slope[row, column] = 37.2
+    grid.roughness[row, column] = 0.03
+    grid.step[row, column] = 0.10
+    grid.cost[row, column] = LETHAL_COST
+
+    changed = grid.allow_robot_footprint_slope_escape(
+        0.55, 0.55, 0.43, 3.0
+    )
+
+    assert changed == 1
+    assert 0 <= grid.cost[row, column] < LETHAL_COST
+
+
+def test_robot_footprint_escape_keeps_geometric_hazards_lethal():
+    cases = ('steep_slope', 'roughness', 'step', 'cliff', 'overhang')
+    for hazard in cases:
+        grid = make_grid()
+        set_surface(grid, np.zeros((11, 11), dtype=np.float32))
+        row, column = grid.world_to_cell(0.55, 0.55)
+        grid.slope[row, column] = 37.2
+        grid.roughness[row, column] = 0.03
+        grid.step[row, column] = 0.10
+        if hazard == 'steep_slope':
+            grid.slope[row, column] = 40.0
+        elif hazard == 'roughness':
+            grid.roughness[row, column] = 0.09
+        elif hazard == 'step':
+            grid.step[row, column] = 0.36
+        elif hazard == 'cliff':
+            grid.cliff[row, column] = True
+        elif hazard == 'overhang':
+            grid.overhang[row, column] = True
+        grid.cost[row, column] = LETHAL_COST
+
+        changed = grid.allow_robot_footprint_slope_escape(
+            0.55, 0.55, 0.43, 3.0
+        )
+
+        assert changed == 0, hazard
+        assert grid.cost[row, column] == LETHAL_COST, hazard
+
+
+def test_robot_footprint_escape_does_not_clear_outside_current_footprint():
+    grid = make_grid()
+    set_surface(grid, np.zeros((11, 11), dtype=np.float32))
+    row, column = grid.world_to_cell(0.95, 0.55)
+    grid.slope[row, column] = 37.2
+    grid.roughness[row, column] = 0.03
+    grid.step[row, column] = 0.10
+    grid.cost[row, column] = LETHAL_COST
+
+    changed = grid.allow_robot_footprint_slope_escape(
+        0.55, 0.55, 0.30, 3.0
+    )
+
+    assert changed == 0
+    assert grid.cost[row, column] == LETHAL_COST
+
+
+def test_oriented_footprint_escape_covers_padded_rectangle_corner():
+    grid = make_grid(size=31)
+    set_surface(grid, np.zeros((31, 31), dtype=np.float32))
+    row, column = grid.world_to_cell(1.85, 1.75)
+    grid.slope[row, column] = 37.2
+    grid.roughness[row, column] = 0.03
+    grid.step[row, column] = 0.10
+    grid.cost[row, column] = LETHAL_COST
+
+    changed = grid.allow_robot_footprint_slope_escape_box(
+        1.55,
+        1.55,
+        0.0,
+        half_length=0.34,
+        half_width=0.30,
+        slope_margin_deg=3.0,
+    )
+
+    assert changed == 1
+    assert grid.cost[row, column] < LETHAL_COST
+
+
+def test_oriented_footprint_escape_rotates_with_robot_yaw():
+    grid = make_grid(size=31)
+    set_surface(grid, np.zeros((31, 31), dtype=np.float32))
+    inside_row, inside_column = grid.world_to_cell(1.75, 1.85)
+    outside_row, outside_column = grid.world_to_cell(1.85, 1.75)
+    for row, column in (
+        (inside_row, inside_column),
+        (outside_row, outside_column),
+    ):
+        grid.slope[row, column] = 37.2
+        grid.roughness[row, column] = 0.03
+        grid.step[row, column] = 0.10
+        grid.cost[row, column] = LETHAL_COST
+
+    changed = grid.allow_robot_footprint_slope_escape_box(
+        1.55,
+        1.55,
+        math.pi / 2.0,
+        half_length=0.34,
+        half_width=0.20,
+        slope_margin_deg=3.0,
+    )
+
+    assert changed == 1
+    assert grid.cost[inside_row, inside_column] < LETHAL_COST
+    assert grid.cost[outside_row, outside_column] == LETHAL_COST
+
+
 def test_robot_footprint_can_sample_beyond_lidar_ground_blind_spot():
     grid = make_grid(size=31)
     center = 1.55

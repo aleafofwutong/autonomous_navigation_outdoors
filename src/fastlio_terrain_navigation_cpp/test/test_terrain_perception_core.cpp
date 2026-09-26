@@ -181,5 +181,57 @@ TEST(LocalTerrainMap, RemovesRobotBodyReturns)
   EXPECT_EQ(result.costs[2 * 4 + 3], 0);
 }
 
+TEST(LocalTerrainMap, NoisyTraversableSlopeIsNotAnObstacle)
+{
+  std::vector<Vec3> points;
+  for (int row = 0; row < 7; ++row) {
+    for (int column = 0; column < 7; ++column) {
+      const double x = -0.30 + 0.10 * column;
+      const double y = -0.30 + 0.10 * row;
+      const double z = x * std::tan(18.0 * M_PI / 180.0);
+      points.push_back({x - 0.01, y, z - 0.015});
+      points.push_back({x + 0.01, y, z + 0.015});
+    }
+  }
+  LocalMapConfig config;
+  config.width = 1.0;
+  config.height = 1.0;
+  config.resolution = 0.10;
+  config.minimum_range = 0.0;
+  config.maximum_range = 2.0;
+  config.self_filter_radius = 0.0;
+
+  const auto result = build_local_map(
+    semantic_cloud(points), {0.0, 0.0, 0.0}, config);
+
+  EXPECT_EQ(std::count(result.costs.begin(), result.costs.end(), 100), 0);
+}
+
+TEST(LocalTerrainMap, RejectsSustainedSlopeAboveLimit)
+{
+  std::vector<Vec3> points;
+  for (int row = 0; row < 7; ++row) {
+    for (int column = 0; column < 7; ++column) {
+      const double x = -0.30 + 0.10 * column;
+      const double y = -0.30 + 0.10 * row;
+      const double z = x * std::tan(42.0 * M_PI / 180.0);
+      points.push_back({x - 0.01, y, z});
+      points.push_back({x + 0.01, y, z});
+    }
+  }
+  LocalMapConfig config;
+  config.width = 1.0;
+  config.height = 1.0;
+  config.resolution = 0.10;
+  config.minimum_range = 0.0;
+  config.maximum_range = 2.0;
+  config.self_filter_radius = 0.0;
+
+  const auto result = build_local_map(
+    semantic_cloud(points), {0.0, 0.0, 0.0}, config);
+
+  EXPECT_GT(std::count(result.costs.begin(), result.costs.end(), 100), 20);
+}
+
 }  // namespace
 }  // namespace fastlio_terrain_navigation_cpp

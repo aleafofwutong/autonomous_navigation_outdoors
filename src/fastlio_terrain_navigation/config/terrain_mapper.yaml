@@ -25,8 +25,15 @@ terrain_mapper:
     # cloud callbacks are concurrent, so 0.48 m provides sufficient margin
     # without leaving an unknown ring outside the footprint repair region.
     self_filter_radius: 0.48
-    # Only the actual padded Nav2 footprint may be inferred as occupied ground.
+    # Oriented padded Nav2 footprint. The legacy radius remains available for
+    # older launch overrides, but mapping uses these dimensions.
     footprint_fill_radius: 0.43
+    footprint_length: 0.68
+    footprint_width: 0.60
+    # Let Nav2 leave its current footprint when only a small gradient error
+    # crosses the 35 degree threshold. Step, roughness, cliff, overhang, and
+    # ribbon hazards are never cleared by this escape rule.
+    footprint_escape_slope_margin_deg: 3.0
     # A 0.826 m-high lidar with a -35 degree lower ray first sees flat ground
     # about 1.18 m away. Sample that measured annulus, but fill only the radius
     # above so unobserved space outside the physical footprint stays unknown.

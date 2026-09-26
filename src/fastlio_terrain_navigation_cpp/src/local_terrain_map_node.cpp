@@ -85,6 +85,8 @@ public:
     declare_parameter("maximum_relative_z", 1.2);
     declare_parameter("maximum_step_height", 0.35);
     declare_parameter("maximum_slope_degrees", 35.0);
+    declare_parameter("slope_window_radius_cells", 2);
+    declare_parameter("slope_height_noise_tolerance", 0.03);
     declare_parameter("minimum_points_per_cell", 2);
     declare_parameter("ribbon_observation_ttl_s", 0.50);
 
@@ -100,6 +102,10 @@ public:
     config_.maximum_relative_z = get_parameter("maximum_relative_z").as_double();
     config_.maximum_step_height = get_parameter("maximum_step_height").as_double();
     config_.maximum_slope_degrees = get_parameter("maximum_slope_degrees").as_double();
+    config_.slope_window_radius_cells = static_cast<std::size_t>(
+      std::max<std::int64_t>(1, get_parameter("slope_window_radius_cells").as_int()));
+    config_.slope_height_noise_tolerance =
+      get_parameter("slope_height_noise_tolerance").as_double();
     config_.minimum_points_per_cell = static_cast<std::size_t>(
       std::max<std::int64_t>(1, get_parameter("minimum_points_per_cell").as_int()));
     ribbon_ttl_ = std::chrono::duration_cast<std::chrono::steady_clock::duration>(

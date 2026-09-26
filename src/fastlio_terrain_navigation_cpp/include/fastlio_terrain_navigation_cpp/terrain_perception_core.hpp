@@ -90,6 +90,8 @@ struct LocalMapConfig
   double maximum_relative_z{1.2};
   double maximum_step_height{0.35};
   double maximum_slope_degrees{35.0};
+  std::size_t slope_window_radius_cells{2};
+  double slope_height_noise_tolerance{0.03};
   std::size_t minimum_points_per_cell{2};
 };
 

@@ -14,5 +14,8 @@ def test_web_simulation_launch_uses_isolated_fail_closed_velocity_chain():
     assert 'runtime.target: simulation' in config
     assert "SetEnvironmentVariable('ROS_DOMAIN_ID', '92')" in launch
     assert "SetEnvironmentVariable('ROS_LOCALHOST_ONLY', '1')" in launch
+    assert "'FASTRTPS_DEFAULT_PROFILES_FILE', fastdds_profile" in launch
+    assert "SetEnvironmentVariable('FASTDDS_BUILTIN_TRANSPORTS', 'UDPv4')" in launch
+    assert (package / 'config/fastdds_udp_only.xml').exists()
     assert 'web.host: "127.0.0.1"' in config
     assert 'web.port: 8082' in config

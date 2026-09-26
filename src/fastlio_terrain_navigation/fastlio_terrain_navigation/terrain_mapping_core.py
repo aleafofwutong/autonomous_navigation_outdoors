@@ -401,6 +401,211 @@ class ElevationGrid:
             self.recompute_layers()
         return changed
 
+    def _oriented_footprint_region(
+        self,
+        x: float,
+        y: float,
+        yaw: float,
+        half_length: float,
+        half_width: float,
+        cell_intersection_margin: float = 0.0,
+        search_radius: float = None,
+    ):
+        """Return a grid window and mask for an oriented rectangular footprint."""
+        if half_length <= 0.0 or half_width <= 0.0:
+            raise ValueError('footprint half dimensions must be positive')
+        half_length += max(0.0, float(cell_intersection_margin))
+        half_width += max(0.0, float(cell_intersection_margin))
+        bound = math.hypot(half_length, half_width)
+        if search_radius is not None:
+            bound = max(bound, float(search_radius))
+        row_center, column_center = self.world_to_cell(x, y)
+        row_center = int(np.asarray(row_center))
+        column_center = int(np.asarray(column_center))
+        extent = int(math.ceil(bound / self.resolution)) + 1
+        row_start = max(0, row_center - extent)
+        row_end = min(self.height, row_center + extent + 1)
+        column_start = max(0, column_center - extent)
+        column_end = min(self.width, column_center + extent + 1)
+        rows, columns = np.indices((
+            row_end - row_start,
+            column_end - column_start,
+        ))
+        rows += row_start
+        columns += column_start
+        center_x = self.origin_x + (columns + 0.5) * self.resolution
+        center_y = self.origin_y + (rows + 0.5) * self.resolution
+        dx = center_x - x
+        dy = center_y - y
+        cosine = math.cos(yaw)
+        sine = math.sin(yaw)
+        body_x = cosine * dx + sine * dy
+        body_y = -sine * dx + cosine * dy
+        inside = (
+            (np.abs(body_x) <= half_length)
+            & (np.abs(body_y) <= half_width)
+        )
+        return (
+            np.s_[row_start:row_end, column_start:column_end],
+            inside,
+            np.hypot(dx, dy),
+        )
+
+    def fill_robot_footprint_box(
+        self,
+        x: float,
+        y: float,
+        yaw: float,
+        half_length: float,
+        half_width: float,
+        sample_radius: float,
+        cell_intersection_margin: float = 0.0,
+        recompute: bool = True,
+    ) -> int:
+        """Repair the lidar blind spot over the actual oriented footprint."""
+        minimum_sample_radius = math.hypot(half_length, half_width)
+        sample_radius = max(
+            float(sample_radius),
+            minimum_sample_radius + self.resolution,
+        )
+        region, inside, distance = self._oriented_footprint_region(
+            x,
+            y,
+            yaw,
+            half_length,
+            half_width,
+            cell_intersection_margin=cell_intersection_margin,
+            search_radius=sample_radius,
+        )
+        known = self.known[region]
+        annulus = (~inside) & (distance <= sample_radius) & known
+        samples = self.elevation[region][annulus]
+        if samples.size == 0:
+            return 0
+        target = self.elevation[region]
+        target_count = self.point_count[region]
+        target_min = self.minimum[region]
+        target_max = self.maximum[region]
+        target_inferred = self.inferred[region]
+        fill = inside & (target_count == 0)
+        height = float(np.median(samples))
+        target[fill] = height
+        target_count[fill] = max(1, self.limits.min_points_per_cell)
+        target_min[fill] = height
+        target_max[fill] = height
+        target_inferred[fill] = True
+        self.overhang_evidence[region][fill] = 0
+        changed = int(np.count_nonzero(fill))
+        if changed and recompute:
+            self.recompute_layers()
+        return changed
+
+    def _soften_slope_escape(self, region, inside, slope_margin_deg: float):
+        slope = self.slope[region]
+        roughness = self.roughness[region]
+        step = self.step[region]
+        vertical_span = self.maximum[region] - self.minimum[region]
+        eligible = (
+            inside
+            & self.known[region]
+            & (self.cost[region] == LETHAL_COST)
+            & np.isfinite(slope)
+            & np.isfinite(roughness)
+            & np.isfinite(step)
+            & (slope > self.limits.max_slope_deg)
+            & (
+                slope
+                <= self.limits.max_slope_deg + float(slope_margin_deg)
+            )
+            & (roughness <= self.limits.max_roughness)
+            & (step <= self.limits.max_step_height)
+            & (vertical_span <= self.limits.max_step_height)
+            & ~self.overhang[region]
+            & ~self.cliff[region]
+        )
+        changed = int(np.count_nonzero(eligible))
+        if not changed:
+            return 0
+        soft_cost = (
+            45.0 * np.clip(
+                slope / self.limits.max_slope_deg, 0.0, 1.0
+            )
+            + 30.0 * np.clip(
+                roughness / self.limits.max_roughness, 0.0, 1.0
+            )
+            + 20.0 * np.clip(
+                step / self.limits.max_step_height, 0.0, 1.0
+            )
+        )
+        target = self.cost[region]
+        target[eligible] = np.rint(
+            np.clip(soft_cost[eligible], 0.0, 95.0)
+        ).astype(np.int8)
+        return changed
+
+    def allow_robot_footprint_slope_escape(
+        self,
+        x: float,
+        y: float,
+        radius: float,
+        slope_margin_deg: float,
+    ) -> int:
+        """Soften slight slope-only threshold noise under the robot.
+
+        The robot already physically occupies this disc. A single noisy
+        gradient cell there must not make Nav2 reject every plan at its start,
+        but all other geometric hazards remain lethal. The normal slope limit
+        is unchanged outside the current footprint.
+        """
+        if radius <= 0.0 or slope_margin_deg <= 0.0:
+            return 0
+        row_center, column_center = self.world_to_cell(x, y)
+        row_center = int(np.asarray(row_center))
+        column_center = int(np.asarray(column_center))
+        extent = int(math.ceil(radius / self.resolution)) + 1
+        row_start = max(0, row_center - extent)
+        row_end = min(self.height, row_center + extent + 1)
+        column_start = max(0, column_center - extent)
+        column_end = min(self.width, column_center + extent + 1)
+        rows, columns = np.indices((
+            row_end - row_start,
+            column_end - column_start,
+        ))
+        rows += row_start
+        columns += column_start
+        center_x = self.origin_x + (columns + 0.5) * self.resolution
+        center_y = self.origin_y + (rows + 0.5) * self.resolution
+        inside = np.hypot(center_x - x, center_y - y) <= radius
+        region = np.s_[row_start:row_end, column_start:column_end]
+        return self._soften_slope_escape(
+            region, inside, slope_margin_deg
+        )
+
+    def allow_robot_footprint_slope_escape_box(
+        self,
+        x: float,
+        y: float,
+        yaw: float,
+        half_length: float,
+        half_width: float,
+        slope_margin_deg: float,
+        cell_intersection_margin: float = 0.0,
+    ) -> int:
+        """Soften slope-only noise under an oriented rectangular footprint."""
+        if slope_margin_deg <= 0.0:
+            return 0
+        region, inside, _distance = self._oriented_footprint_region(
+            x,
+            y,
+            yaw,
+            half_length,
+            half_width,
+            cell_intersection_margin=cell_intersection_margin,
+        )
+        return self._soften_slope_escape(
+            region, inside, slope_margin_deg
+        )
+
     def interpolate_small_gaps(
         self,
         radius: float,

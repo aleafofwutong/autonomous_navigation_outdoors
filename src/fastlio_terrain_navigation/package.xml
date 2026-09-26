@@ -3,7 +3,7 @@
 <package format="3">
   <name>fastlio_terrain_navigation</name>
   <version>0.1.0</version>
-  <description>Standalone FAST-LIO 2.5D terrain mapping and Nav2 navigation for a quadruped.</description>
+  <description>FAST-LIO terrain mapping and surface-constrained 3D Nav2 navigation for a quadruped.</description>
   <maintainer email="TODO@example.com">TsingYun-RoboMaster</maintainer>
   <license>Apache-2.0</license>
 

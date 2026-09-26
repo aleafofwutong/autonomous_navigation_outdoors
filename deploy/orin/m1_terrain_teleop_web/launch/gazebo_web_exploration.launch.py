@@ -15,10 +15,15 @@ from launch.substitutions import LaunchConfiguration
 def generate_launch_description():
     terrain = get_package_share_directory('fastlio_terrain_navigation')
     web = get_package_share_directory('m1_terrain_teleop_web')
+    fastdds_profile = os.path.join(
+        web, 'config/fastdds_udp_only.xml')
     return LaunchDescription([
         SetEnvironmentVariable('ROS_DOMAIN_ID', '92'),
         SetEnvironmentVariable('ROS_LOCALHOST_ONLY', '1'),
         SetEnvironmentVariable('RMW_IMPLEMENTATION', 'rmw_fastrtps_cpp'),
+        SetEnvironmentVariable(
+            'FASTRTPS_DEFAULT_PROFILES_FILE', fastdds_profile),
+        SetEnvironmentVariable('FASTDDS_BUILTIN_TRANSPORTS', 'UDPv4'),
         DeclareLaunchArgument('gui', default_value='false'),
         DeclareLaunchArgument('rviz', default_value='false'),
         DeclareLaunchArgument(

@@ -166,7 +166,14 @@ struct Cell
 {
   float minimum_z{std::numeric_limits<float>::infinity()};
   float maximum_z{-std::numeric_limits<float>::infinity()};
+  double sum_z{0.0};
   std::uint32_t count{0};
+
+  double elevation() const
+  {
+    return count == 0 ? std::numeric_limits<double>::quiet_NaN() :
+           sum_z / static_cast<double>(count);
+  }
 };
 
 }  // namespace
@@ -374,7 +381,8 @@ LocalMapResult build_local_map(
     config.minimum_range < 0.0 || config.maximum_range <= config.minimum_range ||
     config.self_filter_radius < 0.0 ||
     config.maximum_step_height <= 0.0 || config.maximum_slope_degrees <= 0.0 ||
-    config.maximum_slope_degrees >= 90.0 || config.minimum_points_per_cell == 0)
+    config.maximum_slope_degrees >= 90.0 || config.slope_window_radius_cells == 0 ||
+    config.slope_height_noise_tolerance < 0.0 || config.minimum_points_per_cell == 0)
   {
     throw std::invalid_argument("invalid local map configuration");
   }
@@ -417,6 +425,7 @@ LocalMapResult build_local_map(
     auto & cell = cells[static_cast<std::size_t>(row) * result.width + column];
     cell.minimum_z = std::min(cell.minimum_z, static_cast<float>(value.z));
     cell.maximum_z = std::max(cell.maximum_z, static_cast<float>(value.z));
+    cell.sum_z += value.z;
     ++cell.count;
   });
 
@@ -427,27 +436,81 @@ LocalMapResult build_local_map(
     }
     result.costs[index] = cell.maximum_z - cell.minimum_z > config.maximum_step_height ? 100 : 0;
   }
-  const double maximum_rise = std::tan(config.maximum_slope_degrees * kPi / 180.0) * config.resolution;
+  const auto is_known = [&cells, &config](std::size_t index) {
+      return cells[index].count >= config.minimum_points_per_cell;
+    };
+  const auto axis_gradient = [
+    &cells, &config, &result, &is_known](
+    std::uint32_t column, std::uint32_t row, int dx, int dy)
+    -> std::optional<double>
+    {
+      const auto center_index = static_cast<std::size_t>(row) * result.width + column;
+      int negative_distance = 0;
+      int positive_distance = 0;
+      std::size_t negative_index = center_index;
+      std::size_t positive_index = center_index;
+      for (std::size_t offset = 1; offset <= config.slope_window_radius_cells; ++offset) {
+        const int negative_x = static_cast<int>(column) - dx * static_cast<int>(offset);
+        const int negative_y = static_cast<int>(row) - dy * static_cast<int>(offset);
+        if (negative_x >= 0 && negative_y >= 0 &&
+          negative_x < static_cast<int>(result.width) &&
+          negative_y < static_cast<int>(result.height))
+        {
+          const auto index = static_cast<std::size_t>(negative_y) * result.width + negative_x;
+          if (is_known(index)) {
+            negative_distance = static_cast<int>(offset);
+            negative_index = index;
+          }
+        }
+        const int positive_x = static_cast<int>(column) + dx * static_cast<int>(offset);
+        const int positive_y = static_cast<int>(row) + dy * static_cast<int>(offset);
+        if (positive_x >= 0 && positive_y >= 0 &&
+          positive_x < static_cast<int>(result.width) &&
+          positive_y < static_cast<int>(result.height))
+        {
+          const auto index = static_cast<std::size_t>(positive_y) * result.width + positive_x;
+          if (is_known(index)) {
+            positive_distance = static_cast<int>(offset);
+            positive_index = index;
+          }
+        }
+      }
+      if (negative_distance > 0 && positive_distance > 0) {
+        const double rise = cells[positive_index].elevation() -
+          cells[negative_index].elevation();
+        const double distance = (negative_distance + positive_distance) * config.resolution;
+        const double filtered_rise = std::copysign(
+          std::max(0.0, std::abs(rise) - config.slope_height_noise_tolerance), rise);
+        return filtered_rise / distance;
+      }
+      const int distance_cells = positive_distance > 0 ? positive_distance : negative_distance;
+      if (distance_cells == 0) {
+        return std::nullopt;
+      }
+      const auto neighbor_index = positive_distance > 0 ? positive_index : negative_index;
+      double rise = cells[neighbor_index].elevation() - cells[center_index].elevation();
+      if (negative_distance > 0) {
+        rise = -rise;
+      }
+      rise = std::copysign(
+        std::max(0.0, std::abs(rise) - config.slope_height_noise_tolerance), rise);
+      return rise / (distance_cells * config.resolution);
+    };
   for (std::uint32_t row = 0; row < result.height; ++row) {
     for (std::uint32_t column = 0; column < result.width; ++column) {
       const std::size_t index = static_cast<std::size_t>(row) * result.width + column;
-      if (result.costs[index] < 0) {
+      if (!is_known(index) || result.costs[index] == 100) {
         continue;
       }
-      const std::pair<int, int> neighbors[] = {{1, 0}, {0, 1}};
-      for (const auto & neighbor : neighbors) {
-        const int next_column = static_cast<int>(column) + neighbor.first;
-        const int next_row = static_cast<int>(row) + neighbor.second;
-        if (next_column >= static_cast<int>(result.width) || next_row >= static_cast<int>(result.height)) {
-          continue;
-        }
-        const std::size_t next = static_cast<std::size_t>(next_row) * result.width + next_column;
-        if (result.costs[next] >= 0 &&
-          std::abs(cells[index].minimum_z - cells[next].minimum_z) > maximum_rise)
-        {
-          result.costs[index] = 100;
-          result.costs[next] = 100;
-        }
+      const auto gradient_x = axis_gradient(column, row, 1, 0);
+      const auto gradient_y = axis_gradient(column, row, 0, 1);
+      if (!gradient_x && !gradient_y) {
+        continue;
+      }
+      const double slope_degrees = std::atan(std::hypot(
+          gradient_x.value_or(0.0), gradient_y.value_or(0.0))) * 180.0 / kPi;
+      if (slope_degrees > config.maximum_slope_degrees) {
+        result.costs[index] = 100;
       }
     }
   }

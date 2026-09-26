@@ -1,0 +1,11 @@
+<library path="surface_astar_planner">
+  <class
+    name="fastlio_terrain_navigation_cpp/SurfaceAStarPlanner"
+    type="fastlio_terrain_navigation_cpp::SurfaceAStarPlanner"
+    base_class_type="nav2_core::GlobalPlanner">
+    <description>
+      Surface-constrained 3D A* using elevation, slope, roughness, step height,
+      cliff/overhang costmap hazards, and true 3D edge length.
+    </description>
+  </class>
+</library>
