@@ -57,6 +57,10 @@ terrain_mapper:
     overhang_decay_per_cloud: 1
     overhang_evidence_max: 60
     gradient_discontinuity: 0.15
+    # Estimate slope over a 0.4 m baseline. This removes isolated 0.1 m-cell
+    # height noise on ramps while preserving the literal 35 degree threshold.
+    slope_window_radius_cells: 2
+    slope_height_noise_tolerance: 0.0
     # Require repeated support before a measured cell becomes map evidence.
     # Inferred footprint/gap cells are assigned equivalent support explicitly.
     min_points_per_cell: 2

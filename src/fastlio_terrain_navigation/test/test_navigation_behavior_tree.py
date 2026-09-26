@@ -45,9 +45,9 @@ def test_nav_to_pose_plans_immediately_and_keeps_failed_replans_isolated():
         assert promoter.attrib['output_key'] == 'path'
 
     followers = root.findall('.//FollowPath')
-    assert len(followers) == 2
+    assert len(followers) == 1
     assert followers[0].attrib['controller_id'] == '{selected_controller}'
-    assert followers[1].attrib['controller_id'] == 'DWB'
+    assert root.find('.//Fallback[@name="FallbackToDwbOnControllerFailure"]') is None
 
     controller_recovery = root.find(
         './/RecoveryNode[@name="FollowTerrainPath"]'
@@ -94,9 +94,11 @@ def test_real_frontier_prefilter_does_not_duplicate_nav2_footprint_margin():
         EXPLORER_PARAMS.read_text(encoding='utf-8')
     )['terrain_explorer']['ros__parameters']
 
-    assert parameters['frontier_clearance_m'] >= 0.60
-    assert parameters['obstacle_clearance_m'] >= 0.35
-    assert parameters['path_clearance_m'] == 0.10
+    assert parameters['frontier_clearance_m'] >= 1.20
+    assert parameters['obstacle_clearance_m'] >= 0.55
+    assert parameters['path_clearance_m'] >= 0.35
+    assert parameters['centerline_weight'] > 0.0
+    assert parameters['route_exclusion_radius_m'] > 0.0
     assert parameters['goal_unsafe_confirmations'] >= 5
     assert parameters['completion_confirmations'] >= 8
     assert parameters['completion_map_stability_cells'] >= 25
@@ -143,7 +145,7 @@ def test_surface_3d_is_default_and_uses_all_terrain_layers():
         assert selector.attrib['default_planner'] == 'Surface3D'
 
 
-def test_mppi_has_turn_horizon_and_dwb_fallback():
+def test_mppi_has_turn_horizon_and_dwb_remains_manually_selectable():
     parameters = yaml.safe_load(NAV2_PARAMS.read_text(encoding='utf-8'))
     controller = parameters['controller_server']['ros__parameters']
     mppi = controller['FollowPath']

@@ -40,11 +40,10 @@
           </RecoveryNode>
         </Fallback>
         <RecoveryNode number_of_retries="1" name="FollowTerrainPath">
-          <Fallback name="FallbackToDwbOnControllerFailure">
-            <FollowPath path="{path}"
-                        controller_id="{selected_controller}"/>
-            <FollowPath path="{path}" controller_id="DWB"/>
-          </Fallback>
+          <!-- Retry the selected controller after clearing transient local
+               observations. Automatic MPPI-to-DWB switching caused a stopped
+               robot on a ramp to rotate sideways into the inflated edge. -->
+          <FollowPath path="{path}" controller_id="{selected_controller}"/>
           <ClearEntireCostmap
             name="ClearLocalCostmap"
             service_name="local_costmap/clear_entirely_local_costmap"/>

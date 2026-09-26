@@ -216,6 +216,100 @@ def test_heading_penalty_prefers_front_facing_frontier():
     assert abs(math.atan2(y - 0.25, x - 0.25)) < 0.2
 
 
+def test_centerline_weight_prefers_middle_of_narrow_frontier_corridor():
+    values = [[100] * 31 for _ in range(21)]
+    for row in range(2, 19):
+        for column in range(1, 25):
+            values[row][column] = 0
+        for column in range(25, 31):
+            values[row][column] = -1
+    grid = make_grid(values)
+    robot_x, robot_y = _map_point(grid, 10, 10)
+
+    candidates = safe_frontier_candidates(
+        grid,
+        robot_x=robot_x,
+        robot_y=robot_y,
+        clearance_m=0.3,
+        obstacle_clearance_m=0.0,
+        centerline_weight=20.0,
+        centerline_clearance_m=1.0,
+    )
+
+    assert candidates
+    _score, _distance, row, column = candidates[0]
+    assert abs(row - 10) <= 1
+    assert column == 22
+
+
+def test_backtrack_penalty_keeps_edge_following_direction():
+    values = [[-1] * 21 for _ in range(21)]
+    for row in range(3, 18):
+        for column in range(3, 18):
+            values[row][column] = 0
+    grid = make_grid(values)
+    robot_x, robot_y = _map_point(grid, 10, 10)
+
+    candidates = safe_frontier_candidates(
+        grid,
+        robot_x=robot_x,
+        robot_y=robot_y,
+        clearance_m=0.2,
+        obstacle_clearance_m=0.0,
+        robot_yaw=0.0,
+        backtrack_penalty=100.0,
+        backtrack_angle_rad=math.pi / 2.0,
+    )
+
+    assert candidates
+    _score, _distance, row, column = candidates[0]
+    x, _y = _map_point(grid, row, column)
+    assert x >= robot_x
+
+
+def test_driven_route_is_sampled_once_per_spacing_interval():
+    explorer = TerrainExplorer.__new__(TerrainExplorer)
+    explorer.active_goal = object()
+    explorer.goal_kind = 'frontier'
+    explorer.robot_x = 0.0
+    explorer.robot_y = 0.0
+    explorer.covered_route = []
+    values = {
+        'route_sample_spacing_m': 0.5,
+        'max_route_history_points': 3,
+    }
+    explorer.get_parameter = lambda name: SimpleNamespace(
+        value=values[name]
+    )
+
+    explorer._record_route_sample()
+    explorer.robot_x = 0.2
+    explorer._record_route_sample()
+    explorer.robot_x = 0.6
+    explorer._record_route_sample()
+    explorer.robot_x = 1.2
+    explorer._record_route_sample()
+    explorer.robot_x = 1.8
+    explorer._record_route_sample()
+
+    assert explorer.covered_route == [(0.6, 0.0), (1.2, 0.0), (1.8, 0.0)]
+
+
+def test_driven_route_excludes_repeated_frontier_goal():
+    grid = make_grid([[0] * 5 for _ in range(5)])
+    candidates = [
+        (10.0, -2.0, 1, 1),
+        (9.0, -3.0, 3, 3),
+    ]
+    first_x, first_y = _map_point(grid, 1, 1)
+
+    filtered = exclude_frontier_candidates(
+        grid, candidates, [(first_x, first_y, 0.2)]
+    )
+
+    assert filtered == [candidates[1]]
+
+
 def test_disabling_explorer_cancels_active_nav2_goal():
     explorer = TerrainExplorer.__new__(TerrainExplorer)
     explorer.enabled = True
@@ -244,6 +338,7 @@ def test_enabling_explorer_resets_completion_and_replans():
     explorer.last_plan_time = 5.0
     explorer.grid = object()
     explorer.visited_goals = [(1.0, 2.0)]
+    explorer.covered_route = [(0.5, 0.0)]
     explorer.failed_goals = [(3.0, 4.0, 5.0)]
     complete = []
     statuses = []
@@ -260,6 +355,7 @@ def test_enabling_explorer_resets_completion_and_replans():
     assert explorer.no_candidate_cycles == 0
     assert explorer.last_plan_time == 0.0
     assert explorer.visited_goals == []
+    assert explorer.covered_route == []
     assert explorer.failed_goals == []
     assert complete == [False]
     assert statuses == ['enabled; planning']

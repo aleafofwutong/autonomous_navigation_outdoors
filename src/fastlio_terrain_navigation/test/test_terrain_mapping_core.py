@@ -61,6 +61,36 @@ def test_40_degree_plane_is_lethal():
     assert grid.cost[5, 5] == LETHAL_COST
 
 
+def test_noisy_18_degree_plane_is_not_fragmented_into_lethal_cells():
+    grid = make_grid(size=25)
+    rows, columns = np.indices((25, 25))
+    elevation = (
+        columns * grid.resolution * math.tan(math.radians(18.0))
+        + np.where((rows + columns) % 2, 0.02, -0.02)
+    )
+
+    set_surface(grid, elevation.astype(np.float32))
+
+    interior = np.s_[3:-3, 3:-3]
+    assert np.nanmax(grid.slope[interior]) < 35.0
+    assert np.all(grid.cost[interior] < LETHAL_COST)
+
+
+def test_noisy_42_degree_plane_remains_lethal():
+    grid = make_grid(size=25)
+    rows, columns = np.indices((25, 25))
+    elevation = (
+        columns * grid.resolution * math.tan(math.radians(42.0))
+        + np.where((rows + columns) % 2, 0.01, -0.01)
+    )
+
+    set_surface(grid, elevation.astype(np.float32))
+
+    interior = np.s_[3:-3, 3:-3]
+    assert np.nanmin(grid.slope[interior]) > 35.0
+    assert np.all(grid.cost[interior] == LETHAL_COST)
+
+
 def test_30_cm_step_is_not_misclassified_as_steep_slope():
     grid = make_grid()
     elevation = np.zeros((11, 11), dtype=np.float32)

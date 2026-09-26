@@ -24,6 +24,8 @@ class TerrainLimits:
     overhang_decay_per_cloud: int = 1
     overhang_evidence_max: int = 60
     gradient_discontinuity: float = 0.15
+    slope_window_radius_cells: int = 2
+    slope_height_noise_tolerance: float = 0.0
     min_points_per_cell: int = 1
 
 
@@ -695,10 +697,6 @@ class ElevationGrid:
         known = self.known & np.isfinite(self.elevation)
         elevation = self.elevation
         shape = elevation.shape
-        gradient_x_sum = np.zeros(shape, dtype=np.float32)
-        gradient_y_sum = np.zeros(shape, dtype=np.float32)
-        gradient_x_count = np.zeros(shape, dtype=np.uint8)
-        gradient_y_count = np.zeros(shape, dtype=np.uint8)
         step = np.zeros(shape, dtype=np.float32)
 
         directions = (
@@ -714,33 +712,89 @@ class ElevationGrid:
             smooth_pair = pair & (
                 np.abs(difference) <= self.limits.gradient_discontinuity
             )
-            # Use the four axial neighbours for the gradient. Mixing diagonal
-            # and axial finite differences by averaging underestimates a
-            # planar slope by one third.
-            if dx and not dy:
-                gradient_x_sum[smooth_pair] += (
-                    difference[smooth_pair] * dx / self.resolution
-                )
-                gradient_x_count[smooth_pair] += 1
-            if dy and not dx:
-                gradient_y_sum[smooth_pair] += (
-                    difference[smooth_pair] * dy / self.resolution
-                )
-                gradient_y_count[smooth_pair] += 1
             neighbor_records.append((dy, dx, shifted_height, smooth_pair))
 
-        gradient_x = np.divide(
-            gradient_x_sum,
-            gradient_x_count,
-            out=np.zeros(shape, dtype=np.float32),
-            where=gradient_x_count > 0,
-        )
-        gradient_y = np.divide(
-            gradient_y_sum,
-            gradient_y_count,
-            out=np.zeros(shape, dtype=np.float32),
-            where=gradient_y_count > 0,
-        )
+        def axis_gradient(dy, dx):
+            radius = max(1, int(self.limits.slope_window_radius_cells))
+            negative_height = np.full(shape, np.nan, dtype=np.float32)
+            positive_height = np.full(shape, np.nan, dtype=np.float32)
+            negative_distance = np.zeros(shape, dtype=np.uint8)
+            positive_distance = np.zeros(shape, dtype=np.uint8)
+            negative_path_valid = known.copy()
+            positive_path_valid = known.copy()
+            negative_previous = elevation.copy()
+            positive_previous = elevation.copy()
+            for offset in range(1, radius + 1):
+                shifted, valid = self._shift(
+                    elevation, known, dy * offset, dx * offset
+                )
+                valid &= negative_path_valid & (
+                    np.abs(shifted - negative_previous)
+                    <= self.limits.gradient_discontinuity
+                )
+                negative_height[valid] = shifted[valid]
+                negative_distance[valid] = offset
+                negative_previous[valid] = shifted[valid]
+                negative_path_valid = valid
+                shifted, valid = self._shift(
+                    elevation, known, -dy * offset, -dx * offset
+                )
+                valid &= positive_path_valid & (
+                    np.abs(shifted - positive_previous)
+                    <= self.limits.gradient_discontinuity
+                )
+                positive_height[valid] = shifted[valid]
+                positive_distance[valid] = offset
+                positive_previous[valid] = shifted[valid]
+                positive_path_valid = valid
+
+            both = (negative_distance > 0) & (positive_distance > 0)
+            positive_only = (negative_distance == 0) & (
+                positive_distance > 0
+            )
+            negative_only = (negative_distance > 0) & (
+                positive_distance == 0
+            )
+            rise = np.zeros(shape, dtype=np.float32)
+            distance = np.ones(shape, dtype=np.float32)
+            # _shift(dy, dx) returns the neighbour in the negative axis
+            # direction. Keep this sign convention for the residual model.
+            rise[both] = (
+                negative_height[both] - positive_height[both]
+            )
+            distance[both] = (
+                negative_distance[both] + positive_distance[both]
+            ) * self.resolution
+            rise[positive_only] = (
+                elevation[positive_only] - positive_height[positive_only]
+            )
+            distance[positive_only] = (
+                positive_distance[positive_only] * self.resolution
+            )
+            rise[negative_only] = (
+                negative_height[negative_only] - elevation[negative_only]
+            )
+            distance[negative_only] = (
+                negative_distance[negative_only] * self.resolution
+            )
+            tolerance = max(
+                0.0, float(self.limits.slope_height_noise_tolerance)
+            )
+            rise = np.copysign(
+                np.maximum(0.0, np.abs(rise) - tolerance), rise
+            )
+            valid = known & (both | positive_only | negative_only)
+            return np.divide(
+                rise,
+                distance,
+                out=np.zeros(shape, dtype=np.float32),
+                where=valid,
+            )
+
+        # A 0.4 m baseline rejects isolated cell-height noise without reducing
+        # the configured 35 degree geometric limit or smoothing real steps.
+        gradient_x = axis_gradient(0, 1)
+        gradient_y = axis_gradient(1, 0)
         slope = np.degrees(np.arctan(np.hypot(gradient_x, gradient_y)))
 
         residual_sum = np.zeros(shape, dtype=np.float32)

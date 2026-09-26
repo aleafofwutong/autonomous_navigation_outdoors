@@ -166,6 +166,10 @@ def safe_frontier_candidates(
     robot_yaw: Optional[float] = None,
     heading_penalty: float = 0.0,
     path_clearance_m: float = 0.0,
+    centerline_weight: float = 0.0,
+    centerline_clearance_m: float = 0.0,
+    backtrack_penalty: float = 0.0,
+    backtrack_angle_rad: float = 2.094,
 ) -> List[Candidate]:
     """Rank safe staging cells on reachable known/unknown boundaries.
 
@@ -202,6 +206,11 @@ def safe_frontier_candidates(
     occupied_distance = _distance_field(
         costs >= max_cost, max(obstacle_clearance, path_clearance)
     )
+    centerline_distance = None
+    if centerline_weight > 0.0 and centerline_clearance_m > 0.0:
+        occupied = costs >= max_cost
+        if np.any(occupied):
+            centerline_distance = ndimage.distance_transform_edt(~occupied)
     safe_free = free.copy()
     if path_clearance > 0:
         safe_free &= (
@@ -282,13 +291,23 @@ def safe_frontier_candidates(
         )
         information_area = information_cells * resolution * resolution
         score = information_area - distance_penalty * path_distance
-        if robot_yaw is not None and heading_penalty > 0.0:
+        if robot_yaw is not None and (
+            heading_penalty > 0.0 or backtrack_penalty > 0.0
+        ):
             target_yaw = math.atan2(y - robot_y, x - robot_x)
             heading_error = math.atan2(
                 math.sin(target_yaw - robot_yaw),
                 math.cos(target_yaw - robot_yaw),
             )
-            score -= heading_penalty * abs(heading_error)
+            score -= max(0.0, heading_penalty) * abs(heading_error)
+            if abs(heading_error) > backtrack_angle_rad:
+                score -= max(0.0, backtrack_penalty)
+        if centerline_distance is not None:
+            clearance = min(
+                centerline_clearance_m,
+                float(centerline_distance[row, column]) * resolution,
+            )
+            score += centerline_weight * clearance
         candidates.append((score, -path_distance, row, column))
     candidates.sort(reverse=True)
     return candidates
@@ -355,18 +374,25 @@ class TerrainExplorer(Node):
         self.declare_parameter('odometry_topic', '/terrain/odometry_3d')
         self.declare_parameter('action_name', '/navigate_to_pose')
         self.declare_parameter('spin_action_name', '/spin')
-        self.declare_parameter('frontier_clearance_m', 0.60)
-        self.declare_parameter('obstacle_clearance_m', 0.35)
-        self.declare_parameter('path_clearance_m', 0.10)
+        self.declare_parameter('frontier_clearance_m', 1.20)
+        self.declare_parameter('obstacle_clearance_m', 0.55)
+        self.declare_parameter('path_clearance_m', 0.35)
         self.declare_parameter('information_radius_m', 2.0)
         self.declare_parameter('distance_penalty', 0.35)
-        self.declare_parameter('heading_penalty', 0.80)
-        self.declare_parameter('min_goal_distance_m', 0.75)
+        self.declare_parameter('heading_penalty', 4.0)
+        self.declare_parameter('backtrack_penalty', 8.0)
+        self.declare_parameter('backtrack_angle_rad', 2.094)
+        self.declare_parameter('centerline_weight', 4.0)
+        self.declare_parameter('centerline_clearance_m', 1.20)
+        self.declare_parameter('min_goal_distance_m', 1.20)
         self.declare_parameter('goal_replan_period_s', 2.0)
         self.declare_parameter('goal_timeout_s', 120.0)
         self.declare_parameter('goal_unsafe_confirmations', 5)
         self.declare_parameter('action_response_timeout_s', 15.0)
-        self.declare_parameter('visited_goal_radius_m', 0.90)
+        self.declare_parameter('visited_goal_radius_m', 1.50)
+        self.declare_parameter('route_exclusion_radius_m', 1.10)
+        self.declare_parameter('route_sample_spacing_m', 0.50)
+        self.declare_parameter('max_route_history_points', 2000)
         self.declare_parameter('failed_goal_radius_m', 1.75)
         self.declare_parameter('stagnant_goal_radius_m', 2.50)
         self.declare_parameter('failed_goal_cooldown_s', 45.0)
@@ -410,6 +436,7 @@ class TerrainExplorer(Node):
         self.goal_known_start = 0
         self.last_plan_time = 0.0
         self.visited_goals: List[Tuple[float, float]] = []
+        self.covered_route: List[Tuple[float, float]] = []
         self.failed_goals: List[TimedPoint] = []
         self.no_candidate_cycles = 0
         self.no_candidate_known_cells: Optional[int] = None
@@ -481,6 +508,28 @@ class TerrainExplorer(Node):
             ),
         )
         self.pose_received = True
+        self._record_route_sample()
+
+    def _record_route_sample(self):
+        """Remember explored corridors so the next goal advances, not repeats."""
+        if self.active_goal is None or self.goal_kind != 'frontier':
+            return
+        spacing = max(
+            0.05,
+            float(self.get_parameter('route_sample_spacing_m').value),
+        )
+        if self.covered_route:
+            last_x, last_y = self.covered_route[-1]
+            if math.hypot(
+                self.robot_x - last_x, self.robot_y - last_y
+            ) < spacing:
+                return
+        self.covered_route.append((self.robot_x, self.robot_y))
+        maximum = max(
+            1, int(self.get_parameter('max_route_history_points').value)
+        )
+        if len(self.covered_route) > maximum:
+            del self.covered_route[:-maximum]
 
     def _publish_status(self, status: str):
         if status == self.last_status:
@@ -512,6 +561,7 @@ class TerrainExplorer(Node):
             self.frontier_goal_attempted = False
             self.goal_unsafe_cycles = 0
             self.visited_goals.clear()
+            self.covered_route.clear()
             self.failed_goals.clear()
             self.last_plan_time = 0.0
             self._set_complete(False)
@@ -549,6 +599,12 @@ class TerrainExplorer(Node):
             for x, y, failed_at in self.failed_goals
             if now - failed_at < cooldown
         ]
+
+    def _route_exclusions(self) -> List[Exclusion]:
+        radius = float(
+            self.get_parameter('route_exclusion_radius_m').value
+        )
+        return [(x, y, radius) for x, y in self.covered_route]
 
     def _failure_retry_seconds(self, now: float) -> float:
         cooldown = float(
@@ -657,13 +713,20 @@ class TerrainExplorer(Node):
             self.robot_yaw,
             float(self.get_parameter('heading_penalty').value),
             float(self.get_parameter('path_clearance_m').value),
+            float(self.get_parameter('centerline_weight').value),
+            float(self.get_parameter('centerline_clearance_m').value),
+            float(self.get_parameter('backtrack_penalty').value),
+            float(self.get_parameter('backtrack_angle_rad').value),
         )
         visited_candidates = exclude_frontier_candidates(
             self.grid, all_candidates, self._visited_exclusions()
         )
+        fresh_candidates = exclude_frontier_candidates(
+            self.grid, visited_candidates, self._route_exclusions()
+        )
         now = time.monotonic()
         candidates = exclude_frontier_candidates(
-            self.grid, visited_candidates, self._failed_exclusions(now)
+            self.grid, fresh_candidates, self._failed_exclusions(now)
         )
         self._publish_markers(candidates)
         if not candidates:
@@ -673,6 +736,8 @@ class TerrainExplorer(Node):
                 frontier_state = 'none'
             elif not visited_candidates:
                 frontier_state = 'visited'
+            elif not fresh_candidates:
+                frontier_state = 'covered'
             else:
                 frontier_state = 'failed'
             self._handle_no_candidates(frontier_state, now)
@@ -738,7 +803,7 @@ class TerrainExplorer(Node):
         required = max(
             1, int(self.get_parameter('completion_confirmations').value)
         )
-        if frontier_state == 'visited':
+        if frontier_state in ('visited', 'covered'):
             status = 'no unvisited reachable frontier'
         elif has_unknown:
             status = 'no safe reachable frontier'

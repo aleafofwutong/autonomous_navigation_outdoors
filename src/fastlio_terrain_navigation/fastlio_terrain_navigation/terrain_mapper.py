@@ -92,6 +92,8 @@ class TerrainMapper(Node):
         self.declare_parameter('overhang_decay_per_cloud', 1)
         self.declare_parameter('overhang_evidence_max', 60)
         self.declare_parameter('gradient_discontinuity', 0.15)
+        self.declare_parameter('slope_window_radius_cells', 2)
+        self.declare_parameter('slope_height_noise_tolerance', 0.0)
         self.declare_parameter('min_points_per_cell', 1)
         self.declare_parameter('publish_every_n_clouds', 1)
         self.declare_parameter('publish_grid_map_every_n_clouds', 1)
@@ -330,6 +332,14 @@ class TerrainMapper(Node):
             gradient_discontinuity=float(
                 self.get_parameter('gradient_discontinuity').value
             ),
+            slope_window_radius_cells=int(
+                self.get_parameter('slope_window_radius_cells').value
+            ),
+            slope_height_noise_tolerance=float(
+                self.get_parameter(
+                    'slope_height_noise_tolerance'
+                ).value
+            ),
             min_points_per_cell=int(
                 self.get_parameter('min_points_per_cell').value
             ),
@@ -358,11 +368,20 @@ class TerrainMapper(Node):
             candidate.overhang_decay_per_cloud,
             candidate.overhang_evidence_max,
             candidate.gradient_discontinuity,
+            candidate.slope_window_radius_cells,
             candidate.min_points_per_cell,
         )
         if any(value <= 0 for value in positive):
             return SetParametersResult(
                 successful=False, reason='terrain limits must be positive'
+            )
+        if (
+            not math.isfinite(candidate.slope_height_noise_tolerance)
+            or candidate.slope_height_noise_tolerance < 0.0
+        ):
+            return SetParametersResult(
+                successful=False,
+                reason='slope_height_noise_tolerance must be non-negative',
             )
         if (
             candidate.overhang_evidence_threshold
