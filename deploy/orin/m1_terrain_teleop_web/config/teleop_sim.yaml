@@ -14,6 +14,8 @@ m1_terrain_teleop_web:
     ros.exploration_complete_topic: /terrain_explorer/complete
     ros.exploration_enable_service: /terrain_explorer/set_enabled
     ros.costmap_topic: /terrain_map/costmap
+    ros.elevation_topic: /terrain_map/elevation
+    ros.odometry_topic: /terrain/odometry_3d
     ros.command_gate_enable_service: /navigation/command_gate/set_enabled
     ros.command_gate_status_topic: /navigation/command_gate/enabled
     ros.command_output_topic: /cmd_vel
@@ -23,5 +25,6 @@ m1_terrain_teleop_web:
     status.strategy_stale_timeout_s: 2.0
     status.exploration_stale_timeout_s: 3.0
     status.map_stale_timeout_s: 3.0
+    status.pose_stale_timeout_s: 2.0
     frontend.heartbeat_rate_hz: 2.0
     frontend.reconnect_max_s: 5.0

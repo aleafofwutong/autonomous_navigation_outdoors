@@ -41,6 +41,11 @@ def create_app(bridge, static):
         return FileResponse(
             static / 'pointcloud_viewer.js', media_type='application/javascript')
 
+    @app.get('/terrain_viewer.js')
+    def terrain_viewer():
+        return FileResponse(
+            static / 'terrain_viewer.js', media_type='application/javascript')
+
     @app.get('/vendor/{filename}')
     def vendor(filename: str):
         if filename not in ('three.module.min.js', 'three.core.min.js'):
@@ -62,6 +67,14 @@ def create_app(bridge, static):
             return JSONResponse({'detail': 'POINTCLOUD_UNAVAILABLE'},
                                 status_code=503)
         return cloud
+
+    @app.get('/api/elevation-map')
+    def elevation_map():
+        terrain = bridge.elevation_map_snapshot()
+        if terrain is None:
+            return JSONResponse({'detail': 'ELEVATION_MAP_UNAVAILABLE'},
+                                status_code=503)
+        return terrain
 
     @app.get('/api/health')
     def health():

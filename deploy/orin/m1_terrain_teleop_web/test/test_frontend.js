@@ -5,6 +5,7 @@ const MonitorModel = require("../static/app.js");
 
 assert.equal(MonitorModel.number(0.125, 2, " m/s"), "0.13 m/s");
 assert.equal(MonitorModel.number(null), "--");
+assert.equal(MonitorModel.degrees(Math.PI / 2), "90.0°");
 assert.equal(MonitorModel.percent(34.56), "34.6%");
 assert.equal(MonitorModel.percent(140), "100.0%");
 assert.equal(MonitorModel.estopLatched({
@@ -39,7 +40,10 @@ assert.match(html, /id="btn-navigation-stop"/);
 assert.match(html, /id="target-simulation"/);
 assert.match(html, /id="target-robot"/);
 assert.match(html, /id="btn-cloud"/);
+assert.match(html, /id="btn-terrain-map"/);
+assert.match(html, /id="terrain-viewport"/);
 assert.match(javascript, /api\/pointcloud/);
+assert.match(javascript, /api\/elevation-map/);
 for (const forbidden of ["↑ 前进", "↓ 后退", "启用键盘控制", "恢复急停", "btn-arm", "data-key="]) {
   assert.equal(html.includes(forbidden), false);
 }

@@ -39,6 +39,43 @@ def _finite(value):
     return value if isinstance(value, (int, float)) and math.isfinite(value) else None
 
 
+def serialize_odometry_pose(msg):
+    position = msg.pose.pose.position
+    orientation = msg.pose.pose.orientation
+    qx = float(orientation.x)
+    qy = float(orientation.y)
+    qz = float(orientation.z)
+    qw = float(orientation.w)
+    norm = math.sqrt(qx * qx + qy * qy + qz * qz + qw * qw)
+    if not math.isfinite(norm) or norm < 1e-9:
+        raise ValueError('invalid odometry quaternion')
+    qx, qy, qz, qw = (value / norm for value in (qx, qy, qz, qw))
+    sin_roll = 2.0 * (qw * qx + qy * qz)
+    cos_roll = 1.0 - 2.0 * (qx * qx + qy * qy)
+    sin_pitch = max(-1.0, min(1.0, 2.0 * (qw * qy - qz * qx)))
+    sin_yaw = 2.0 * (qw * qz + qx * qy)
+    cos_yaw = 1.0 - 2.0 * (qy * qy + qz * qz)
+    values = {
+        'x': float(position.x),
+        'y': float(position.y),
+        'z': float(position.z),
+        'qx': qx,
+        'qy': qy,
+        'qz': qz,
+        'qw': qw,
+        'roll_rad': math.atan2(sin_roll, cos_roll),
+        'pitch_rad': math.asin(sin_pitch),
+        'yaw_rad': math.atan2(sin_yaw, cos_yaw),
+    }
+    if not all(math.isfinite(value) for value in values.values()):
+        raise ValueError('non-finite odometry pose')
+    return {
+        'frame_id': msg.header.frame_id,
+        'child_frame_id': msg.child_frame_id,
+        **values,
+    }
+
+
 def validate_simulation_environment(config, environment):
     if config.get('runtime.target', 'robot') != 'simulation':
         return
@@ -114,7 +151,8 @@ class MonitorBridge(Node):
             raise ValueError('Empty web.host')
         for key in ('status.strategy_stale_timeout_s',
                     'status.exploration_stale_timeout_s',
-                    'status.map_stale_timeout_s'):
+                    'status.map_stale_timeout_s',
+                    'status.pose_stale_timeout_s'):
             if not math.isfinite(c[key]) or c[key] <= 0:
                 raise ValueError('Invalid ' + key)
 
@@ -147,6 +185,9 @@ class MonitorBridge(Node):
         self.sim_odometry_received = None
         self.sim_twist = None
         self.latest_clouds = {}
+        self.latest_elevation = None
+        self.robot_pose = None
+        self.robot_pose_received = None
 
         status_qos = QoSProfile(
             depth=1,
@@ -191,6 +232,18 @@ class MonitorBridge(Node):
             self._receive_map,
             status_qos,
         )
+        self.elevation_sub = self.create_subscription(
+            PointCloud2,
+            c.get('ros.elevation_topic', '/terrain_map/elevation'),
+            self._receive_elevation,
+            status_qos,
+        )
+        self.robot_pose_sub = self.create_subscription(
+            Odometry,
+            c.get('ros.odometry_topic', '/terrain/odometry_3d'),
+            self._receive_robot_odometry,
+            20,
+        )
         self.command_gate_sub = self.create_subscription(
             Bool,
             c['ros.command_gate_status_topic'],
@@ -223,6 +276,20 @@ class MonitorBridge(Node):
                 float(msg.twist.twist.linear.y),
                 float(msg.twist.twist.angular.z),
             )
+
+    def _receive_robot_odometry(self, msg):
+        try:
+            pose = serialize_odometry_pose(msg)
+        except (TypeError, ValueError) as error:
+            self.get_logger().warning('odometry pose rejected: %s' % error)
+            return
+        with self.lock:
+            self.robot_pose = pose
+            self.robot_pose_received = time.monotonic()
+
+    def _receive_elevation(self, msg):
+        with self.lock:
+            self.latest_elevation = (msg, time.monotonic())
 
     def _receive_cloud(self, source, msg):
         with self.lock:
@@ -258,6 +325,49 @@ class MonitorBridge(Node):
             'age_s': round(max(0.0, time.monotonic() - received), 2),
             'total_points': len(samples),
             'points': points,
+        }
+
+    def elevation_map_snapshot(self):
+        with self.lock:
+            record = self.latest_elevation
+            map_state = copy.deepcopy(self.map_state)
+            pose = copy.deepcopy(self.robot_pose)
+            pose_received = self.robot_pose_received
+        if record is None:
+            return None
+        msg, received = record
+        max_age = max(5.0, float(self.config['status.map_stale_timeout_s']))
+        if time.monotonic() - received > max_age:
+            return None
+        samples = point_cloud2.read_points(
+            msg, field_names=('x', 'y', 'z'), skip_nans=True)
+        stride = max(1, math.ceil(len(samples) / 30000))
+        points = [
+            [round(float(value), 3) for value in row]
+            for row in samples[::stride]
+            if all(math.isfinite(float(value)) for value in row)
+        ]
+        if not points:
+            return None
+        z_values = [point[2] for point in points]
+        pose_age = (max(0.0, time.monotonic() - pose_received)
+                    if pose_received is not None else None)
+        pose_fresh = (
+            pose is not None and pose_age is not None and
+            pose_age <= float(self.config['status.pose_stale_timeout_s'])
+        )
+        return {
+            'frame_id': msg.header.frame_id,
+            'stamp': {'sec': msg.header.stamp.sec,
+                      'nanosec': msg.header.stamp.nanosec},
+            'age_s': round(max(0.0, time.monotonic() - received), 2),
+            'total_points': len(samples),
+            'sampled_points': len(points),
+            'points': points,
+            'elevation_min_m': min(z_values),
+            'elevation_max_m': max(z_values),
+            'map': map_state,
+            'robot_pose': pose if pose_fresh else None,
         }
 
     def _sim_strategy(self):
@@ -331,6 +441,8 @@ class MonitorBridge(Node):
                 'width': int(msg.info.width),
                 'height': int(msg.info.height),
                 'resolution_m': float(msg.info.resolution),
+                'origin_x_m': float(msg.info.origin.position.x),
+                'origin_y_m': float(msg.info.origin.position.y),
                 'total_cells': total,
                 'known_cells': known,
                 'unknown_cells': max(0, total - known),
@@ -383,6 +495,12 @@ class MonitorBridge(Node):
                 float(self.config['status.map_stale_timeout_s']),
                 'TERRAIN_MAP',
             )
+            robot_pose = self._fresh_snapshot(
+                self.robot_pose,
+                self.robot_pose_received,
+                float(self.config['status.pose_stale_timeout_s']),
+                'ROBOT_POSE',
+            )
             return {
                 'monitor': {
                     'server_time': time.monotonic(),
@@ -397,6 +515,7 @@ class MonitorBridge(Node):
                 'strategy': strategy,
                 'exploration': exploration,
                 'terrain_map': terrain_map,
+                'robot_pose': robot_pose,
                 'safety': {
                     'emergency_stop_requested': self.estop_requested,
                     'emergency_stop_requested_at': self.estop_requested_at,
@@ -418,6 +537,10 @@ class MonitorBridge(Node):
                     'exploration_status_topic': self.config[
                         'ros.exploration_status_topic'],
                     'costmap_topic': self.config['ros.costmap_topic'],
+                    'elevation_topic': self.config.get(
+                        'ros.elevation_topic', '/terrain_map/elevation'),
+                    'odometry_topic': self.config.get(
+                        'ros.odometry_topic', '/terrain/odometry_3d'),
                     'command_gate_status_topic': self.config[
                         'ros.command_gate_status_topic'],
                     'command_output_topic': self.config[

@@ -5,9 +5,12 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from nav_msgs.msg import Odometry
 
 from m1_terrain_teleop_web.monitor_protocol import validate_message
-from m1_terrain_teleop_web.ros_bridge import validate_simulation_environment
+from m1_terrain_teleop_web.ros_bridge import (
+    serialize_odometry_pose, validate_simulation_environment,
+)
 from m1_terrain_teleop_web.web_server import create_app
 
 
@@ -71,6 +74,17 @@ class FakeBridge:
         return {'source': source, 'frame_id': 'map',
                 'points': [[0.2, 0.3, 0.4]], 'total_points': 1,
                 'age_s': 0.0}
+
+    def elevation_map_snapshot(self):
+        return {
+            'frame_id': 'map', 'points': [[0.2, 0.3, 0.4]],
+            'sampled_points': 1, 'total_points': 1,
+            'elevation_min_m': 0.4, 'elevation_max_m': 0.4,
+            'age_s': 0.0,
+            'map': {'width': 10, 'height': 10, 'resolution_m': 0.1},
+            'robot_pose': {'x': 0.2, 'y': 0.3, 'z': 0.0,
+                           'qx': 0.0, 'qy': 0.0, 'qz': 0.0, 'qw': 1.0},
+        }
 
 
 @pytest.fixture
@@ -140,7 +154,8 @@ def test_protocol_rejects_malformed_and_unknown_messages():
 def test_http_is_read_only_and_exposes_monitor_health(app_client):
     client, _ = app_client
     for endpoint in ('/', '/app.js', '/style.css', '/pointcloud_viewer.js',
-                     '/vendor/three.module.min.js', '/api/status', '/api/health'):
+                     '/terrain_viewer.js', '/vendor/three.module.min.js',
+                     '/api/status', '/api/health', '/api/elevation-map'):
         assert client.get(endpoint).status_code == 200
     health = client.get('/api/health').json()
     assert health['mode'] == 'DISPLAY_NAVIGATION_ESTOP'
@@ -161,6 +176,38 @@ def test_pointcloud_requires_explicit_get_and_bounds_sources(app_client):
     assert client.get('/api/pointcloud?source=arbitrary').status_code == 400
     assert client.get('/vendor/unknown.js').status_code == 404
     assert client.post('/api/pointcloud').status_code == 405
+
+
+def test_elevation_map_is_an_explicit_read_only_snapshot(app_client):
+    client, _ = app_client
+    response = client.get('/api/elevation-map')
+    assert response.status_code == 200
+    terrain = response.json()
+    assert terrain['frame_id'] == 'map'
+    assert terrain['points'] == [[0.2, 0.3, 0.4]]
+    assert terrain['robot_pose']['x'] == pytest.approx(0.2)
+    assert response.headers['cache-control'] == 'no-store'
+    assert client.post('/api/elevation-map').status_code == 405
+
+
+def test_odometry_pose_keeps_3d_position_and_orientation():
+    message = Odometry()
+    message.header.frame_id = 'map'
+    message.child_frame_id = 'base_link'
+    message.pose.pose.position.x = 1.25
+    message.pose.pose.position.y = -2.5
+    message.pose.pose.position.z = 0.4
+    message.pose.pose.orientation.z = 2 ** -0.5
+    message.pose.pose.orientation.w = 2 ** -0.5
+    pose = serialize_odometry_pose(message)
+    assert pose['frame_id'] == 'map'
+    assert pose['child_frame_id'] == 'base_link'
+    assert pose['x'] == pytest.approx(1.25)
+    assert pose['y'] == pytest.approx(-2.5)
+    assert pose['z'] == pytest.approx(0.4)
+    assert pose['roll_rad'] == pytest.approx(0.0)
+    assert pose['pitch_rad'] == pytest.approx(0.0)
+    assert pose['yaw_rad'] == pytest.approx(1.57079632679)
 
 
 def test_status_websocket_rejects_motion_and_acknowledges_estop(app_client):
@@ -219,6 +266,8 @@ def test_frontend_has_only_navigation_and_estop_controls():
     assert 'id="target-simulation"' in html
     assert 'id="target-robot"' in html
     assert 'id="btn-cloud"' in html
+    assert 'id="btn-terrain-map"' in html
+    assert 'id="terrain-viewport"' in html
     assert '急停' in html
     for forbidden in ('↑ 前进', '↓ 后退', '← 左移', '→ 右移',
                       '启用键盘控制', '恢复急停', 'btn-arm', 'btn-scale',
@@ -229,6 +278,7 @@ def test_frontend_has_only_navigation_and_estop_controls():
         assert forbidden not in javascript
     assert 'set_navigation' in javascript
     assert 'point_to_point' in javascript
+    assert '/api/elevation-map' in javascript
 
 
 def test_runtime_source_has_no_velocity_publisher():

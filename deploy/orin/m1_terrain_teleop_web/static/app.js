@@ -4,6 +4,8 @@ const MonitorModel = {
   finite: value => typeof value === "number" && Number.isFinite(value),
   number: (value, digits = 2, unit = "") =>
     MonitorModel.finite(value) ? value.toFixed(digits) + unit : "--",
+  degrees: value => MonitorModel.finite(value)
+    ? `${(value * 180 / Math.PI).toFixed(1)}°` : "--",
   percent: value => MonitorModel.finite(value)
     ? `${Math.max(0, Math.min(100, value)).toFixed(1)}%` : "--",
   estopLatched: snapshot => snapshot?.safety?.emergency_stop_requested === true
@@ -44,6 +46,10 @@ if (typeof document !== "undefined") {
   let navigationPending = false;
   let cloudPending = false;
   let cloudViewer = null;
+  let terrainPending = false;
+  let terrainAutoRequested = false;
+  let terrainViewer = null;
+  let terrainFrame = null;
 
   const send = payload => {
     if (socket?.readyState === WebSocket.OPEN) {
@@ -70,6 +76,8 @@ if (typeof document !== "undefined") {
     const e = explorationLive ? snapshot.exploration.state : null;
     const mapLive = snapshot?.terrain_map?.available === true;
     const map = mapLive ? snapshot.terrain_map.state : null;
+    const poseLive = snapshot?.robot_pose?.available === true;
+    const pose = poseLive ? snapshot.robot_pose.state : null;
     const safety = snapshot?.safety;
     const navigation = snapshot?.navigation_control;
     const navigationMode = MonitorModel.navigationMode(snapshot);
@@ -143,6 +151,18 @@ if (typeof document !== "undefined") {
       ? (navigation.command_gate_enabled ? (simulation ? "已连接仿真" : "已连接实机") : "已关闭") : "--");
     text("navigation-control-result", navigation?.result);
 
+    text("pose-x", MonitorModel.number(pose?.x, 2, " m"));
+    text("pose-y", MonitorModel.number(pose?.y, 2, " m"));
+    text("pose-z", MonitorModel.number(pose?.z, 2, " m"));
+    text("pose-roll", MonitorModel.degrees(pose?.roll_rad));
+    text("pose-pitch", MonitorModel.degrees(pose?.pitch_rad));
+    text("pose-yaw", MonitorModel.degrees(pose?.yaw_rad));
+    text("pose-age", MonitorModel.number(snapshot?.robot_pose?.age_s, 1, " s"));
+    if (terrainViewer) {
+      terrainViewer.setPose(poseLive && (!terrainFrame || pose.frame_id === terrainFrame)
+        ? pose : null);
+    }
+
     const startButton = $("btn-navigation-start");
     const pointButton = $("btn-p2p-start");
     const stopButton = $("btn-navigation-stop");
@@ -157,6 +177,8 @@ if (typeof document !== "undefined") {
       || navigation?.requested === true;
     stopButton.disabled = !webLive || navigationPending;
     $("btn-cloud").disabled = !webLive || cloudPending;
+    $("btn-terrain-map").disabled = !webLive || !mapLive || terrainPending;
+    $("btn-terrain-map").textContent = terrainPending ? "获取中…" : "刷新地图";
 
     text("s-software", s ? (s.software_estop_ok ? "正常" : "已触发") : "--");
     text("s-hardware", s ? (s.hardware_estop_ok ? "正常" : "已触发") : "--");
@@ -191,6 +213,42 @@ if (typeof document !== "undefined") {
           ? "点对点导航已就绪，等待 RViz Nav2 Goal"
           : `自主探索运行中，速度与角速度已连接${simulation ? "仿真" : "实机"}`
         : mapLive ? "手动建图中，自动速度输出已关闭" : "等待2.5D地图数据";
+    }
+    if (webLive && mapLive && !terrainAutoRequested && !terrainPending) {
+      terrainAutoRequested = true;
+      requestTerrainMap();
+    }
+  }
+
+  async function requestTerrainMap() {
+    if (terrainPending) return;
+    terrainPending = true;
+    render();
+    text("terrain-meta", "正在获取高程图…");
+    try {
+      const response = await fetch("/api/elevation-map", {cache: "no-store"});
+      if (!response.ok) {
+        throw new Error(response.status === 503 ? "暂无新鲜高程图" : `HTTP ${response.status}`);
+      }
+      const terrain = await response.json();
+      if (!terrainViewer) {
+        const module = await import("/terrain_viewer.js");
+        terrainViewer = module.createTerrainViewer($("terrain-viewport"));
+      }
+      terrainFrame = terrain.frame_id;
+      terrainViewer.showMap(terrain);
+      text("terrain-frame", terrain.frame_id);
+      text("terrain-points", `${terrain.sampled_points.toLocaleString()} / ${terrain.total_points.toLocaleString()}`);
+      text("terrain-age", MonitorModel.number(terrain.age_s, 1, " s"));
+      text("elevation-max", MonitorModel.number(terrain.elevation_max_m, 2, " m"));
+      text("elevation-min", MonitorModel.number(terrain.elevation_min_m, 2, " m"));
+      text("terrain-meta", `${terrain.map?.width ?? "--"} × ${terrain.map?.height ?? "--"} · ${MonitorModel.number(terrain.map?.resolution_m, 2, " m/格")} · 机器狗 ${terrain.robot_pose ? "已定位" : "位姿等待中"}`);
+      $("terrain-empty")?.remove();
+    } catch (error) {
+      text("terrain-meta", error.message);
+    } finally {
+      terrainPending = false;
+      render();
     }
   }
 
@@ -227,6 +285,8 @@ if (typeof document !== "undefined") {
     navigationPending = send({type: "set_navigation", enabled: false});
     render();
   });
+
+  $("btn-terrain-map").addEventListener("click", requestTerrainMap);
 
   $("btn-cloud").addEventListener("click", async () => {
     if (cloudPending) return;

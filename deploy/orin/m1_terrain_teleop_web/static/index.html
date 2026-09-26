@@ -100,9 +100,39 @@
     </dl>
   </section>
 
+  <section class="terrain-section" aria-labelledby="terrain-view-title">
+    <div class="section-heading">
+      <div><span class="section-index">03</span><h2 id="terrain-view-title">2.5D 高程图</h2></div>
+      <button id="btn-terrain-map" class="refresh-button" type="button">刷新地图</button>
+    </div>
+    <div class="terrain-layout">
+      <div id="terrain-viewport" class="terrain-viewport" role="img" aria-label="2.5D 高程图与机器狗位置">
+        <span id="terrain-empty">尚未获取高程图</span>
+        <div class="elevation-legend" aria-label="高程颜色标尺">
+          <span id="elevation-max">--</span>
+          <i></i>
+          <span id="elevation-min">--</span>
+        </div>
+      </div>
+      <dl class="terrain-readout">
+        <div><dt>坐标系</dt><dd id="terrain-frame">--</dd></div>
+        <div><dt>显示栅格</dt><dd id="terrain-points">--</dd></div>
+        <div><dt>地图延迟</dt><dd id="terrain-age">--</dd></div>
+        <div><dt>机器狗 X</dt><dd id="pose-x">--</dd></div>
+        <div><dt>机器狗 Y</dt><dd id="pose-y">--</dd></div>
+        <div><dt>机器狗 Z</dt><dd id="pose-z">--</dd></div>
+        <div><dt>横滚角</dt><dd id="pose-roll">--</dd></div>
+        <div><dt>俯仰角</dt><dd id="pose-pitch">--</dd></div>
+        <div><dt>偏航角</dt><dd id="pose-yaw">--</dd></div>
+        <div><dt>位姿延迟</dt><dd id="pose-age">--</dd></div>
+      </dl>
+    </div>
+    <div id="terrain-meta" class="cloud-meta">--</div>
+  </section>
+
   <section class="cloud-section" aria-labelledby="cloud-title">
     <div class="section-heading">
-      <div><span class="section-index">03</span><h2 id="cloud-title">三维点云</h2></div>
+      <div><span class="section-index">04</span><h2 id="cloud-title">三维点云</h2></div>
       <div class="cloud-actions">
         <select id="cloud-source" aria-label="点云来源">
           <option value="registered">01 时间配准</option>
@@ -122,7 +152,7 @@
   <section class="panel safety-panel" aria-labelledby="safety-title">
     <div class="section-heading">
       <div>
-        <span class="section-index">04</span>
+        <span class="section-index">05</span>
         <h2 id="safety-title">安全回路</h2>
       </div>
       <span class="safety-lock">ONE-WAY</span>
