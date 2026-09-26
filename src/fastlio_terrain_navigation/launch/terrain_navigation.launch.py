@@ -28,6 +28,7 @@ def _prepare_launch(context):
         'exploration',
         'publish_robot_state',
         'publish_grid_map',
+        'start_local_map',
     ):
         parse_launch_boolean(LaunchConfiguration(name).perform(context), name)
     acquire_process_lock('navigation_pipeline')
@@ -36,10 +37,16 @@ def _prepare_launch(context):
 
 def generate_launch_description():
     package_share = get_package_share_directory('fastlio_terrain_navigation')
+    cpp_package_share = get_package_share_directory(
+        'fastlio_terrain_navigation_cpp'
+    )
     xacro_file = package_share + '/urdf/x30_terrain.urdf.xacro'
     mapper_params = package_share + '/config/terrain_mapper.yaml'
     explorer_params = package_share + '/config/terrain_explorer.yaml'
     nav2_params = package_share + '/config/nav2_params.yaml'
+    local_map_params = (
+        cpp_package_share + '/config/terrain_perception.yaml'
+    )
     rviz_config = package_share + '/rviz/terrain_navigation.rviz'
     use_sim_time = LaunchConfiguration('use_sim_time')
     simulation = LaunchConfiguration('simulation')
@@ -53,9 +60,11 @@ def generate_launch_description():
     publish_grid_map = ParameterValue(
         LaunchConfiguration('publish_grid_map'), value_type=bool
     )
+    start_local_map = LaunchConfiguration('start_local_map')
     input_cloud_topic = LaunchConfiguration('input_cloud_topic')
     input_odometry_topic = LaunchConfiguration('input_odometry_topic')
     map_frame = LaunchConfiguration('map_frame')
+    base_frame = LaunchConfiguration('base_frame')
     robot_description_file = LaunchConfiguration('robot_description_file')
     robot_description = ParameterValue(
         Command(['xacro ', robot_description_file]), value_type=str
@@ -70,6 +79,7 @@ def generate_launch_description():
         DeclareLaunchArgument('explorer_enabled', default_value='true'),
         DeclareLaunchArgument('publish_robot_state', default_value='true'),
         DeclareLaunchArgument('publish_grid_map', default_value='true'),
+        DeclareLaunchArgument('start_local_map', default_value='true'),
         DeclareLaunchArgument(
             'input_cloud_topic', default_value='/cloud_registered'
         ),
@@ -77,6 +87,7 @@ def generate_launch_description():
             'input_odometry_topic', default_value='/Odometry'
         ),
         DeclareLaunchArgument('map_frame', default_value='map'),
+        DeclareLaunchArgument('base_frame', default_value='base_footprint'),
         DeclareLaunchArgument(
             'output_cmd_vel_topic', default_value='/cmd_vel'
         ),
@@ -143,6 +154,23 @@ def generate_launch_description():
             name='terrain_path_projector',
             output='screen',
             parameters=[{'use_sim_time': use_sim_time}],
+        ),
+        Node(
+            package='fastlio_terrain_navigation_cpp',
+            executable='local_terrain_map',
+            name='local_terrain_map',
+            output='screen',
+            condition=IfCondition(start_local_map),
+            parameters=[
+                local_map_params,
+                {
+                    'use_sim_time': use_sim_time,
+                    'input_cloud_topic': input_cloud_topic,
+                    'odometry_topic': '/terrain/odometry_3d',
+                    'map_frame': map_frame,
+                    'base_frame': base_frame,
+                },
+            ],
         ),
         Node(
             package='fastlio_terrain_navigation',
