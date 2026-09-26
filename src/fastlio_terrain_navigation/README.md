@@ -330,7 +330,9 @@ The supplied RViz layout contains switchable displays for:
 | --- | --- |
 | FAST-LIO registered input | `/terrain_map/raw_cloud` |
 | Geometry-filtered cloud | `/terrain_map/filtered_cloud` |
-| Voxel-downsampled and outlier-filtered cloud | `/terrain_map/downsampled_cloud` |
+| Voxel-downsampled cloud | `/terrain_map/voxel_cloud` |
+| Adaptive-radius outlier-filtered cloud | `/terrain_map/denoised_cloud` |
+| Final cloud compatibility alias | `/terrain_map/downsampled_cloud` |
 | Height-colored surface | `/terrain_map/elevation` |
 | Slope in degrees | `/terrain_map/slope` |
 | Roughness in meters | `/terrain_map/roughness` |
@@ -358,6 +360,8 @@ substitute for vehicle validation:
 | `max_step_height` | 0.35 m | 0.15-0.35 m | 0.01-0.45 m |
 | `max_roughness` | 0.08 m | 0.04-0.10 m | 0.005-0.20 m |
 | `overhang_min_span` | 0.45 m | 0.35-0.65 m | 0.10-1.00 m |
+| `overhang_evidence_threshold` | 4 | 3-8 | 1-60 |
+| `overhang_evidence_max` | 60 | 30-120 | 4-255 |
 | `voxel_leaf_size` | 0.08 m | 0.05-0.12 m | 0.02-0.25 m |
 | `outlier_min_neighbors` | 2 | 1-3 | 0-8 |
 | `outlier_base_radius` | 0.10 m | 0.08-0.15 m | 0.02-0.50 m |
@@ -434,11 +438,12 @@ It sends ordinary `NavigateToPose` goals to the same Nav2 action as RViz. The
 goal is always selected from known, non-lethal cells and is at least
 `frontier_clearance_m` (default 0.60 m) from the unknown boundary; an unseen
 map edge is never treated as a traversable target. Candidate reachability also
-erodes the entire known corridor by `path_clearance_m` (default 0.30 m), so a
-point-sized gap is not offered to Nav2 as a route for the rectangular body.
+applies a one-cell `path_clearance_m` prefilter (default 0.10 m). Nav2 remains
+the collision-safety authority and checks the complete padded rectangular
+footprint, so the body margin is not applied twice to narrow valid routes.
 Current heading is a ranking preference only; it reduces unnecessary initial
 turning without changing which terrain is considered known or traversable.
-An active frontier must fail three consecutive safety checks before it is
+An active frontier must fail five consecutive safety checks before it is
 canceled, preventing a single changing lidar cell from interrupting progress.
 Bootstrap rotation is still footprint collision-checked by Nav2, but is not
 mistaken for a frontier staging goal by that extra check.
@@ -471,6 +476,44 @@ six-degree-of-freedom ground-truth odometry, Nav2 and autonomous exploration:
 ```bash
 ros2 launch fastlio_terrain_navigation gazebo_terrain_demo.launch.py
 ```
+
+## Segmented forward probing with dual-lidar fusion
+
+`probe_mapping_state_machine` implements a fail-closed segmented strategy:
+
+```text
+DISABLED -> PROBING (front lidar clear, 0.10 m/s dry-run command)
+         -> STOPPING (10 m travelled, zero command)
+         -> FUSING (front + rear cloud registered into map frame)
+         -> PROBING (start the next 10 m segment)
+```
+
+The node stops immediately when the front cloud is stale, the odometry is
+stale, or an obstacle enters `obstacle_stop_m` (default 1.50 m). A rear cloud
+whose stamp is not on the Unix/ROS time scale is rejected; the node waits in
+`WAIT_REAR_CLOCK` and retries after the rear clock is repaired. The default
+output is deliberately isolated from the robot:
+
+```bash
+source /opt/ros/humble/setup.bash
+source install/setup.bash
+ros2 launch fastlio_terrain_navigation probe_mapping_state_machine.launch.py \
+  enabled:=false
+```
+
+Enable only the isolated dry-run command after checking the inputs:
+
+```bash
+ros2 service call /navigation/probe_mapping/set_enabled \
+  std_srvs/srv/SetBool "{data: true}"
+```
+
+Fused registered clouds are published on
+`/navigation/probe_mapping/fused_cloud`. To feed them into a terrain mapper,
+configure that mapper's `input_cloud_topic` to this topic in an isolated test.
+Do not remap it to a real robot command topic. Before dual-lidar fusion, both
+lidars must either be hardware-synchronised or use the NX host clock; the
+current rear-lidar `GPRMC=Absent` state intentionally prevents fusion.
 
 Only one terrain-navigation pipeline may run in a given `ROS_DOMAIN_ID`.
 Launch files hold a process lock and reject a second instance before it can
@@ -528,6 +571,21 @@ repair; the mapper does not need to classify a large unobserved disc as safe in
 order to bootstrap exploration.
 
 ## Tests
+
+Outdoor ribbon navigation has separate calibrated vertical-stereo and
+registered-depth entry points:
+
+```bash
+ros2 launch fastlio_terrain_navigation \
+  orin_ribbon_stereo_navigation.launch.py motion_enabled:=false
+ros2 launch fastlio_terrain_navigation \
+  orin_ribbon_depth_navigation.launch.py motion_enabled:=false
+```
+
+Both remain fail-closed until `extrinsics_verified:=true`; neither external
+ranging mode falls back to monocular tape-width ranging. See
+`docs/OUTDOOR_RIBBON_STEREO_DEPTH_ZH.md` for calibration, Orbbec topics and
+outdoor acceptance checks.
 
 ```bash
 colcon test --packages-select fastlio_terrain_navigation

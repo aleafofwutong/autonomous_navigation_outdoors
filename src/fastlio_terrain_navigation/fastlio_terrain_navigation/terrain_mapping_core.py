@@ -19,6 +19,10 @@ class TerrainLimits:
     max_step_height: float = 0.35
     max_roughness: float = 0.08
     overhang_min_span: float = 0.45
+    overhang_evidence_threshold: int = 4
+    overhang_hit_increment: int = 3
+    overhang_decay_per_cloud: int = 1
+    overhang_evidence_max: int = 60
     gradient_discontinuity: float = 0.15
     min_points_per_cell: int = 1
 
@@ -196,6 +200,7 @@ class ElevationGrid:
         self.maximum = np.full(shape, -np.inf, dtype=np.float32)
         self.point_count = np.zeros(shape, dtype=np.uint32)
         self.inferred = np.zeros(shape, dtype=bool)
+        self.overhang_evidence = np.zeros(shape, dtype=np.uint8)
         self.slope = np.full(shape, np.nan, dtype=np.float32)
         self.roughness = np.full(shape, np.nan, dtype=np.float32)
         self.step = np.full(shape, np.nan, dtype=np.float32)
@@ -293,8 +298,34 @@ class ElevationGrid:
             difference > self.limits.gradient_discontinuity
         ]
         elevation[repeated] = updated
-        minimum[touched] = np.minimum(minimum[touched], scan_min[touched])
-        maximum[touched] = np.maximum(maximum[touched], scan_max[touched])
+        evidence = self.overhang_evidence.ravel()
+        decay = self.limits.overhang_decay_per_cloud
+        evidence[:] = np.maximum(
+            evidence.astype(np.int16) - decay, 0
+        ).astype(np.uint8)
+        scan_span = scan_max - scan_min
+        overhang_hits = touched & (
+            scan_span >= self.limits.overhang_min_span
+        )
+        if np.any(overhang_hits):
+            evidence[overhang_hits] = np.minimum(
+                self.limits.overhang_evidence_max,
+                evidence[overhang_hits].astype(np.int16)
+                + self.limits.overhang_hit_increment,
+            ).astype(np.uint8)
+
+        # Lifetime min/max extrema turn small registration errors into
+        # permanent overhangs as walls sweep across ground cells. Keep a
+        # vertical envelope only while recent, repeated scans support it.
+        confirmed = (
+            evidence >= self.limits.overhang_evidence_threshold
+        )
+        unconfirmed_known = ~confirmed & np.isfinite(elevation)
+        minimum[unconfirmed_known] = elevation[unconfirmed_known]
+        maximum[unconfirmed_known] = elevation[unconfirmed_known]
+        confirmed_hits = overhang_hits & confirmed
+        minimum[confirmed_hits] = scan_min[confirmed_hits]
+        maximum[confirmed_hits] = scan_max[confirmed_hits]
         count[touched] = np.minimum(
             np.iinfo(np.uint32).max,
             count[touched].astype(np.uint64) + scan_count[touched].astype(np.uint64),
@@ -362,6 +393,9 @@ class ElevationGrid:
         target_min[fill] = height
         target_max[fill] = height
         target_inferred[fill] = True
+        self.overhang_evidence[
+            row_start:row_end, column_start:column_end
+        ][fill] = 0
         changed = int(np.count_nonzero(fill))
         if changed and recompute:
             self.recompute_layers()
@@ -446,6 +480,7 @@ class ElevationGrid:
         self.maximum[fill] = estimate[fill]
         self.point_count[fill] = max(1, self.limits.min_points_per_cell)
         self.inferred[fill] = True
+        self.overhang_evidence[fill] = 0
         changed = int(np.count_nonzero(fill))
         if changed and recompute:
             self.recompute_layers()
@@ -520,7 +555,14 @@ class ElevationGrid:
         ))
 
         vertical_span = self.maximum - self.minimum
-        overhang = known & (vertical_span >= self.limits.overhang_min_span)
+        overhang = (
+            known
+            & (
+                self.overhang_evidence
+                >= self.limits.overhang_evidence_threshold
+            )
+            & (vertical_span >= self.limits.overhang_min_span)
+        )
         cliff = np.zeros(shape, dtype=bool)
         for dy, dx in directions[:4]:
             shifted_height, shifted_known = self._shift(elevation, known, dy, dx)

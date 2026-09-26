@@ -36,9 +36,32 @@ def create_app(bridge, static):
     def styles():
         return FileResponse(static / 'style.css', media_type='text/css')
 
+    @app.get('/pointcloud_viewer.js')
+    def pointcloud_viewer():
+        return FileResponse(
+            static / 'pointcloud_viewer.js', media_type='application/javascript')
+
+    @app.get('/vendor/{filename}')
+    def vendor(filename: str):
+        if filename not in ('three.module.min.js', 'three.core.min.js'):
+            return JSONResponse({'detail': 'NOT_FOUND'}, status_code=404)
+        return FileResponse(
+            static / filename, media_type='application/javascript')
+
     @app.get('/api/status')
     def status():
         return bridge.snapshot('http_client')
+
+    @app.get('/api/pointcloud')
+    def pointcloud(source: str = 'downsampled'):
+        try:
+            cloud = bridge.pointcloud_snapshot(source)
+        except ValueError:
+            return JSONResponse({'detail': 'INVALID_SOURCE'}, status_code=400)
+        if cloud is None:
+            return JSONResponse({'detail': 'POINTCLOUD_UNAVAILABLE'},
+                                status_code=503)
+        return cloud
 
     @app.get('/api/health')
     def health():
@@ -47,6 +70,7 @@ def create_app(bridge, static):
             'mode': 'DISPLAY_NAVIGATION_ESTOP',
             'motion_control_available': False,
             'autonomous_navigation_control_available': True,
+            'target': bridge.target,
         }
 
     @app.websocket('/ws/status')

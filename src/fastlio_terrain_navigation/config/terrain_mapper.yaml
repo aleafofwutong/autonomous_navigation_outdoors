@@ -42,6 +42,13 @@ terrain_mapper:
     max_step_height: 0.35
     max_roughness: 0.08
     overhang_min_span: 0.45
+    # Require repeated vertical spans and decay stale evidence. This prevents
+    # small pose-registration errors from turning lifetime min/max extrema
+    # into permanent overhang walls.
+    overhang_evidence_threshold: 4
+    overhang_hit_increment: 3
+    overhang_decay_per_cloud: 1
+    overhang_evidence_max: 60
     gradient_discontinuity: 0.15
     # Require repeated support before a measured cell becomes map evidence.
     # Inferred footprint/gap cells are assigned equivalent support explicitly.
@@ -50,3 +57,6 @@ terrain_mapper:
     publish_grid_map_every_n_clouds: 8
     publish_grid_map: true
     grid_map_topic: /terrain_map/grid_map
+    # Camera/lidar fused boundary semantics are a separate layer. They become
+    # lethal navigation cost without being mistaken for ground elevation.
+    ribbon_mask_topic: /terrain_map/ribbon_mask

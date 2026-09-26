@@ -15,9 +15,12 @@ from fastlio_terrain_navigation.red_boundary_core import (
     compute_metric_follow_command,
     detect_red_boundaries,
     extract_metric_boundary_points,
+    extract_width_ranged_ribbon_tracks,
+    filter_ribbon_components,
     guard_navigation_command,
     project_base_points_to_pixels,
     project_pixels_to_ribbon_ground,
+    sample_ground_centerline,
     red_mask_bgr,
     sample_unicycle_trajectory,
     smooth_ground_corridor,
@@ -293,6 +296,79 @@ def test_horizontal_red_decoration_is_not_a_road_boundary():
         image, RedBoundaryConfig(min_vertical_span_fraction=0.08)
     )
     assert observation is None
+
+
+def test_compact_red_objects_do_not_form_a_false_ribbon_corridor():
+    image = np.zeros((360, 640, 3), dtype=np.uint8)
+    cv2.line(image, (326, 210), (639, 300), (0, 0, 255), 20)
+    cv2.rectangle(image, (239, 213), (269, 312), (0, 0, 255), -1)
+    cv2.ellipse(
+        image, (300, 300), (18, 8), 0.0, 0.0, 180.0,
+        (0, 0, 255), -1,
+    )
+
+    mask, observation = detect_red_boundaries(image)
+    tracks = extract_width_ranged_ribbon_tracks(
+        mask,
+        (320.0, 320.0, 320.0, 180.0),
+        ribbon_width=0.04,
+        minimum_component_aspect_ratio=7.0,
+    )
+
+    assert observation is None
+    assert np.count_nonzero(mask[213:313, 239:270]) == 0
+    assert len(tracks) == 1
+
+
+def test_one_diagonal_tape_cannot_supply_both_corridor_edges():
+    image = np.zeros((480, 640, 3), dtype=np.uint8)
+    cv2.line(image, (90, 450), (550, 50), (0, 0, 255), 22)
+
+    mask, observation = detect_red_boundaries(image)
+
+    assert np.count_nonzero(mask) > 5000
+    assert observation is None
+
+
+def test_ribbon_component_filter_keeps_long_thin_tape_only():
+    mask = np.zeros((360, 640), dtype=np.uint8)
+    cv2.line(mask, (30, 240), (610, 285), 255, 12)
+    cv2.rectangle(mask, (250, 50), (295, 200), 255, -1)
+
+    filtered = filter_ribbon_components(mask)
+
+    assert np.count_nonzero(filtered[:, 20:620]) > 3000
+    assert np.count_nonzero(filtered[50:200, 250:295]) == 0
+
+
+def test_single_four_centimetre_tape_is_available_to_semantic_map():
+    mask = np.zeros((480, 640), dtype=np.uint8)
+    cv2.line(mask, (80, 300), (560, 300), 255, 20)
+
+    tracks = extract_width_ranged_ribbon_tracks(
+        mask,
+        (400.0, 400.0, 320.0, 240.0),
+        ribbon_width=0.04,
+        minimum_component_span_fraction=0.10,
+    )
+
+    assert len(tracks) == 1
+    assert tracks[0].shape[0] >= 4
+    assert np.all((tracks[0][:, 0] > 0.5) & (tracks[0][:, 0] < 1.2))
+    assert np.ptp(tracks[0][:, 1]) > 0.5
+
+
+def test_compact_red_lamp_is_not_added_to_semantic_map():
+    mask = np.zeros((480, 640), dtype=np.uint8)
+    cv2.circle(mask, (320, 220), 45, 255, -1)
+
+    tracks = extract_width_ranged_ribbon_tracks(
+        mask,
+        (400.0, 400.0, 320.0, 240.0),
+        ribbon_width=0.04,
+    )
+
+    assert tracks == []
 
 
 def test_elevated_four_centimeter_ribbons_form_metric_corridor():
@@ -572,3 +648,31 @@ def test_sparse_paired_curve_uses_shared_centerline_for_safe_extrapolation():
     assert command.safe
     assert command.linear_x > 0.0
     assert abs(command.angular_z) < 0.20
+
+
+def test_sample_ground_centerline_returns_metric_path_and_heading():
+    corridor = GroundCorridor(
+        left=GroundBoundary(0.2, 1.0, 0.5, 6.0, 0.01),
+        right=GroundBoundary(0.2, -1.0, 0.5, 6.0, 0.01),
+        lookahead_x=1.5,
+        center_offset=0.0,
+        heading_error=math.atan(0.2),
+        minimum_width=2.0,
+        confidence=0.9,
+    )
+
+    path = sample_ground_centerline(corridor, 0.1, 4.0, count=9)
+
+    assert path.shape == (9, 3)
+    assert np.isclose(path[0, 0], 0.5)
+    assert np.isclose(path[-1, 0], 4.0)
+    assert np.allclose(path[:, 1], 0.2 * path[:, 0])
+    assert np.allclose(path[:, 2], math.atan(0.2))
+
+
+def test_sample_ground_centerline_is_empty_without_forward_span():
+    corridor = straight_ground_corridor()
+
+    path = sample_ground_centerline(corridor, 6.1, 6.2)
+
+    assert path.shape == (0, 3)

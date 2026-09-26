@@ -44,7 +44,11 @@ stop_stack() {
 
 trap stop_stack EXIT INT TERM
 
-ros2 launch m1_terrain_runtime_monitor terrain_with_monitor.launch.py &
+ros2 launch m1_terrain_perception terrain.launch.py &
+children+=("$!")
+
+ros2 launch m1_terrain_runtime_monitor monitor.launch.py \
+  config:="$WORKSPACE/deploy/orin/m1_terrain_runtime_monitor.yaml" &
 children+=("$!")
 
 ros2 run m1_terrain_strategy_switcher strategy_node --ros-args \

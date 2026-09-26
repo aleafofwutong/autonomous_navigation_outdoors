@@ -6,8 +6,8 @@ import time
 
 import cv2
 from cv_bridge import CvBridge, CvBridgeError
-from geometry_msgs.msg import Twist
-from nav_msgs.msg import OccupancyGrid, Odometry
+from geometry_msgs.msg import PoseStamped, Twist
+from nav_msgs.msg import OccupancyGrid, Odometry, Path
 import numpy as np
 import rclpy
 from rclpy.duration import Duration
@@ -21,6 +21,7 @@ from rclpy.qos import (
     qos_profile_sensor_data,
 )
 from sensor_msgs.msg import CameraInfo, Image, PointCloud2
+from sensor_msgs_py import point_cloud2
 from std_msgs.msg import Bool, Header, String
 from tf2_ros import Buffer, TransformException, TransformListener
 
@@ -34,8 +35,10 @@ from .red_boundary_core import (
     compute_metric_follow_command,
     detect_red_boundaries,
     extract_metric_boundary_points,
+    extract_width_ranged_ribbon_tracks,
     project_base_points_to_pixels,
     project_pixels_to_ribbon_ground,
+    sample_ground_centerline,
     sample_unicycle_trajectory,
     smooth_ground_corridor,
     terrain_corridor_is_clear,
@@ -48,12 +51,17 @@ from .ribbon_lidar_safety import (
     lidar_stamp_is_fresh,
     standoff_reached_or_latched,
 )
+from .ribbon_costmap_core import fit_straight_track
+from .ribbon_range_core import split_left_right_tracks
 
 
 class RedBoundaryFollower(Node):
     def __init__(self):
         super().__init__('red_boundary_follower')
         self._declare_parameters()
+        cv2.setNumThreads(max(
+            1, int(self.get_parameter('opencv_threads').value)
+        ))
         self.bridge = CvBridge()
         self.lock = Lock()
         self.latest_command = compute_metric_follow_command(None)
@@ -79,6 +87,10 @@ class RedBoundaryFollower(Node):
         self.last_state = None
         self.nav_command = None
         self.last_nav_command_monotonic = None
+        self.external_range_valid = False
+        self.external_range_tracks = []
+        self.external_range_stamp_ns = None
+        self.external_range_monotonic = None
 
         output_topic = str(
             self.get_parameter('output_cmd_vel_topic').value
@@ -89,6 +101,9 @@ class RedBoundaryFollower(Node):
         )
         self.perception_valid_publisher = self.create_publisher(
             Bool, '/red_boundary/perception_valid', 10
+        )
+        self.boundary_valid_publisher = self.create_publisher(
+            Bool, '/red_boundary/boundary_valid', 10
         )
         status_qos = QoSProfile(
             depth=1,
@@ -107,6 +122,9 @@ class RedBoundaryFollower(Node):
         self.annotated_publisher = self.create_publisher(
             Image, '/red_boundary/annotated_image', qos_profile_sensor_data
         )
+        self.path_publisher = self.create_publisher(
+            Path, '/red_boundary/planned_path', 2
+        )
         self.boundary_cloud_publisher = self.create_publisher(
             PointCloud2, '/red_boundary/boundary_cloud', 2
         )
@@ -122,6 +140,19 @@ class RedBoundaryFollower(Node):
             self._camera_info_callback,
             qos_profile_sensor_data,
         )
+        if str(self.get_parameter('metric_range_mode').value) == 'external':
+            self.create_subscription(
+                PointCloud2,
+                str(self.get_parameter('external_range_cloud_topic').value),
+                self._external_range_cloud_callback,
+                qos_profile_sensor_data,
+            )
+            self.create_subscription(
+                Bool,
+                str(self.get_parameter('external_range_valid_topic').value),
+                self._external_range_valid_callback,
+                5,
+            )
         map_qos = QoSProfile(
             depth=1,
             reliability=ReliabilityPolicy.RELIABLE,
@@ -151,20 +182,23 @@ class RedBoundaryFollower(Node):
             str(name) for name in
             self.get_parameter('required_lidar_sensors').value
         ]
-        if not required_lidars or any(
-            name not in ('front', 'rear') for name in required_lidars
-        ):
-            raise ValueError(
-                'required_lidar_sensors must contain front and/or rear'
-            )
-        self.required_lidars = tuple(required_lidars)
-        for name in self.required_lidars:
-            topic = str(self.get_parameter(name + '_lidar_topic').value)
-            self.create_subscription(
-                PointCloud2, topic,
-                lambda msg, sensor=name: self._lidar_callback(sensor, msg),
-                qos_profile_sensor_data,
-            )
+        if self.get_parameter('use_lidar_guard').value:
+            if not required_lidars or any(
+                name not in ('front', 'rear') for name in required_lidars
+            ):
+                raise ValueError(
+                    'required_lidar_sensors must contain front and/or rear'
+                )
+            self.required_lidars = tuple(required_lidars)
+            for name in self.required_lidars:
+                topic = str(self.get_parameter(name + '_lidar_topic').value)
+                self.create_subscription(
+                    PointCloud2, topic,
+                    lambda msg, sensor=name: self._lidar_callback(sensor, msg),
+                    qos_profile_sensor_data,
+                )
+        else:
+            self.required_lidars = ()
         self.create_subscription(
             Bool, str(self.get_parameter('emergency_stop_topic').value),
             self._emergency_stop_callback, 10,
@@ -277,7 +311,22 @@ class RedBoundaryFollower(Node):
         self.declare_parameter('near_fraction', 0.88)
         self.declare_parameter('cluster_distance_fraction', 0.12)
         self.declare_parameter('min_lane_width_fraction', 0.16)
+        self.declare_parameter('component_min_area_fraction', 0.0008)
+        self.declare_parameter('component_min_span_fraction', 0.12)
+        self.declare_parameter('component_min_aspect_ratio', 7.0)
         self.declare_parameter('publish_metric_boundaries', True)
+        # external consumes calibrated stereo/depth points. It never falls
+        # back to the monocular ribbon-height or tape-width projection.
+        self.declare_parameter('metric_range_mode', 'monocular')
+        self.declare_parameter(
+            'external_range_cloud_topic',
+            '/red_boundary/ranged_boundary_cloud',
+        )
+        self.declare_parameter(
+            'external_range_valid_topic', '/red_boundary/range_valid'
+        )
+        self.declare_parameter('external_range_timeout_s', 0.35)
+        self.declare_parameter('external_range_sync_tolerance_s', 0.25)
         self.declare_parameter('require_camera_info', True)
         self.declare_parameter('camera_pose_verified', False)
         self.declare_parameter('horizontal_fov_deg', 90.0)
@@ -290,6 +339,26 @@ class RedBoundaryFollower(Node):
         self.declare_parameter('ribbon_height', 1.20)
         self.declare_parameter('maximum_projection_distance', 12.0)
         self.declare_parameter('base_frame', 'base_footprint')
+        self.declare_parameter('processing_width', 640)
+        self.declare_parameter('opencv_threads', 1)
+        self.declare_parameter('semantic_ribbon_width', 0.04)
+        self.declare_parameter(
+            'semantic_min_component_area_fraction', 0.0008
+        )
+        self.declare_parameter(
+            'semantic_min_component_span_fraction', 0.12
+        )
+        self.declare_parameter(
+            'semantic_min_component_aspect_ratio', 7.0
+        )
+        self.declare_parameter('semantic_sample_spacing_px', 28.0)
+        self.declare_parameter('semantic_maximum_tracks', 4)
+        self.declare_parameter('semantic_straight_line_only', False)
+        self.declare_parameter('semantic_line_maximum_residual_m', 0.30)
+        self.declare_parameter('semantic_line_minimum_span_m', 0.40)
+        self.declare_parameter(
+            'semantic_line_minimum_inlier_fraction', 0.60
+        )
 
     def _detector_config(self):
         values = {}
@@ -352,6 +421,54 @@ class RedBoundaryFollower(Node):
                     int(message.height),
                 )
                 self.camera_info_frame = message.header.frame_id
+
+    def _external_range_valid_callback(self, message):
+        with self.lock:
+            self.external_range_valid = bool(message.data)
+            if not self.external_range_valid:
+                self.external_range_tracks = []
+                self.external_range_stamp_ns = None
+                self.external_range_monotonic = None
+
+    def _external_range_cloud_callback(self, message):
+        expected_frame = str(
+            self.get_parameter('base_frame').value
+        ).lstrip('/')
+        if message.header.frame_id.lstrip('/') != expected_frame:
+            self.get_logger().warning(
+                'Ignoring ranged ribbon cloud in frame %s (expected %s)'
+                % (message.header.frame_id, expected_frame),
+                throttle_duration_sec=5.0,
+            )
+            return
+        fields = {field.name for field in message.fields}
+        if not {'x', 'y', 'z', 'intensity'}.issubset(fields):
+            return
+        raw = point_cloud2.read_points(
+            message,
+            field_names=('x', 'y', 'z', 'intensity'),
+            skip_nans=True,
+        )
+        if raw.size == 0:
+            return
+        xyz = np.column_stack((raw['x'], raw['y'], raw['z']))
+        intensity = np.asarray(raw['intensity']).reshape(-1)
+        tracks = []
+        for track_id in np.unique(intensity[np.isfinite(intensity)]):
+            points = xyz[np.isclose(intensity, track_id)]
+            if points.shape[0] >= 2:
+                tracks.append(np.ascontiguousarray(
+                    points, dtype=np.float32
+                ))
+        stamp_ns = (
+            int(message.header.stamp.sec) * 1_000_000_000
+            + int(message.header.stamp.nanosec)
+        )
+        if tracks and stamp_ns > 0:
+            with self.lock:
+                self.external_range_tracks = tracks
+                self.external_range_stamp_ns = stamp_ns
+                self.external_range_monotonic = time.monotonic()
 
     def _terrain_map_callback(self, message):
         expected = int(message.info.width) * int(message.info.height)
@@ -453,14 +570,104 @@ class RedBoundaryFollower(Node):
             image = self.bridge.imgmsg_to_cv2(
                 message, desired_encoding='bgr8'
             )
+            processing_width = int(
+                self.get_parameter('processing_width').value
+            )
+            if processing_width > 0 and image.shape[1] > processing_width:
+                scale = processing_width / float(image.shape[1])
+                image = cv2.resize(
+                    image,
+                    (processing_width, int(round(image.shape[0] * scale))),
+                    interpolation=cv2.INTER_AREA,
+                )
             mask, observation = detect_red_boundaries(
                 image, self._detector_config()
             )
-            command, boundary_points, corridor, intrinsics, raw_corridor = (
-                self._build_metric_command(
+            if str(self.get_parameter('metric_range_mode').value) == 'external':
+                (
+                    command,
+                    _boundary_points,
+                    corridor,
+                    intrinsics,
+                    raw_corridor,
+                    semantic_tracks,
+                ) = self._build_external_metric_command(
+                    observation,
+                    image.shape[1],
+                    image.shape[0],
+                    int(message.header.stamp.sec) * 1_000_000_000
+                    + int(message.header.stamp.nanosec),
+                )
+            else:
+                (
+                    command,
+                    _boundary_points,
+                    corridor,
+                    intrinsics,
+                    raw_corridor,
+                ) = self._build_metric_command(
                     observation, mask, image.shape[1], image.shape[0]
                 )
-            )
+                semantic_tracks = extract_width_ranged_ribbon_tracks(
+                    mask,
+                    intrinsics,
+                    ribbon_width=float(
+                        self.get_parameter('semantic_ribbon_width').value
+                    ),
+                    camera_x=float(self.get_parameter('camera_x').value),
+                    camera_y=float(self.get_parameter('camera_y').value),
+                    camera_yaw=math.radians(float(
+                        self.get_parameter('camera_yaw_deg').value
+                    )),
+                    minimum_component_area_fraction=float(
+                        self.get_parameter(
+                            'semantic_min_component_area_fraction'
+                        ).value
+                    ),
+                    minimum_component_span_fraction=float(
+                        self.get_parameter(
+                            'semantic_min_component_span_fraction'
+                        ).value
+                    ),
+                    minimum_component_aspect_ratio=float(
+                        self.get_parameter(
+                            'semantic_min_component_aspect_ratio'
+                        ).value
+                    ),
+                    sample_spacing_px=float(
+                        self.get_parameter(
+                            'semantic_sample_spacing_px'
+                        ).value
+                    ),
+                    maximum_forward_distance=float(
+                        self.get_parameter(
+                            'maximum_projection_distance'
+                        ).value
+                    ),
+                    maximum_tracks=int(
+                        self.get_parameter('semantic_maximum_tracks').value
+                    ),
+                )
+            if self.get_parameter('semantic_straight_line_only').value:
+                fitted_tracks = [
+                    fit_straight_track(
+                        track,
+                        maximum_residual_m=float(self.get_parameter(
+                            'semantic_line_maximum_residual_m'
+                        ).value),
+                        minimum_span_m=float(self.get_parameter(
+                            'semantic_line_minimum_span_m'
+                        ).value),
+                        minimum_inlier_fraction=float(self.get_parameter(
+                            'semantic_line_minimum_inlier_fraction'
+                        ).value),
+                    )
+                    for track in semantic_tracks
+                ]
+                semantic_tracks = [
+                    track for track in fitted_tracks
+                    if track.shape[0] >= 2
+                ]
         except (
             CvBridgeError, ValueError, TypeError, np.linalg.LinAlgError
         ) as error:
@@ -488,11 +695,15 @@ class RedBoundaryFollower(Node):
             corridor,
             intrinsics,
         )
-        if boundary_points is not None:
-            self._publish_metric_boundaries(message, boundary_points)
+        self._publish_planned_path(message, corridor)
+        boundary_valid = bool(semantic_tracks)
+        self.boundary_valid_publisher.publish(Bool(data=boundary_valid))
+        if boundary_valid:
+            self._publish_metric_boundaries(message, semantic_tracks)
 
     def _set_image_failure(self, reason):
         self._reset_guidance_filter()
+        self.boundary_valid_publisher.publish(Bool(data=False))
         with self.lock:
             self.last_image_monotonic = time.monotonic()
             self.latest_command = compute_metric_follow_command(None)
@@ -575,34 +786,26 @@ class RedBoundaryFollower(Node):
         if corridor is None:
             return
         camera_x = float(self.get_parameter('camera_x').value)
-        start_x = max(
+        centerline = sample_ground_centerline(
+            corridor,
             camera_x + 0.08,
-            corridor.left.x_min,
-            corridor.right.x_min,
-        )
-        end_x = min(
             float(self.get_parameter('maximum_projection_distance').value),
-            max(
-                corridor.lookahead_x,
-                min(corridor.left.x_max, corridor.right.x_max),
-            ),
+            64,
         )
-        if end_x <= start_x:
+        if centerline.shape[0] < 2:
             return
-        forward = np.linspace(start_x, end_x, 64)
-        centerline = np.column_stack((
-            forward,
-            0.5 * np.asarray([
-                corridor.left.y_at(x) + corridor.right.y_at(x)
-                for x in forward
-            ]),
-            np.zeros(forward.shape),
-        ))
-        center_pixels = self._project_ground_points(centerline, intrinsics)
+        center_pixels = self._project_ground_points(
+            np.column_stack((
+                centerline[:, 0], centerline[:, 1],
+                np.zeros(centerline.shape[0]),
+            )),
+            intrinsics,
+        )
         self._draw_projected_polyline(
             debug, center_pixels, (0, 255, 0), 4
         )
 
+        end_x = float(centerline[-1, 0])
         if command.linear_x <= 1e-4:
             return
         target_forward = min(end_x, camera_x + 1.0)
@@ -631,6 +834,31 @@ class RedBoundaryFollower(Node):
         self._draw_projected_polyline(
             debug, command_pixels, (255, 0, 255), 3
         )
+
+    def _publish_planned_path(self, source, corridor):
+        path = Path()
+        path.header = Header(
+            stamp=source.header.stamp,
+            frame_id=str(self.get_parameter('base_frame').value),
+        )
+        if corridor is not None:
+            centerline = sample_ground_centerline(
+                corridor,
+                float(self.get_parameter('camera_x').value) + 0.08,
+                float(
+                    self.get_parameter('maximum_projection_distance').value
+                ),
+                64,
+            )
+            for x, y, yaw in centerline:
+                pose = PoseStamped()
+                pose.header = path.header
+                pose.pose.position.x = float(x)
+                pose.pose.position.y = float(y)
+                pose.pose.orientation.z = math.sin(float(yaw) * 0.5)
+                pose.pose.orientation.w = math.cos(float(yaw) * 0.5)
+                path.poses.append(pose)
+        self.path_publisher.publish(path)
 
     @staticmethod
     def _draw_legend(debug):
@@ -807,6 +1035,74 @@ class RedBoundaryFollower(Node):
             ),
         )
 
+    def _external_tracks_for_stamp(self, image_stamp_ns):
+        with self.lock:
+            valid = self.external_range_valid
+            tracks = [track.copy() for track in self.external_range_tracks]
+            range_stamp_ns = self.external_range_stamp_ns
+            received = self.external_range_monotonic
+        if not valid or not tracks or received is None or range_stamp_ns is None:
+            return []
+        if time.monotonic() - received > float(
+            self.get_parameter('external_range_timeout_s').value
+        ):
+            return []
+        tolerance_ns = int(round(
+            float(self.get_parameter(
+                'external_range_sync_tolerance_s'
+            ).value) * 1e9
+        ))
+        if image_stamp_ns <= 0 or abs(image_stamp_ns - range_stamp_ns) > tolerance_ns:
+            return []
+        return tracks
+
+    def _build_external_metric_command(
+        self, observation, image_width, image_height, image_stamp_ns
+    ):
+        intrinsics, calibrated = self._intrinsics_for_image(
+            image_width, image_height
+        )
+        tracks = self._external_tracks_for_stamp(image_stamp_ns)
+        left_points, right_points = split_left_right_tracks(
+            tracks,
+            minimum_points=max(
+                3,
+                int(self.get_parameter(
+                    'minimum_metric_cluster_pixels'
+                ).value),
+            ),
+        )
+        if left_points.shape[0] == 0 or right_points.shape[0] == 0:
+            self._reset_guidance_filter()
+            empty = (left_points, right_points)
+            return (
+                FollowCommand(
+                    0.0, 0.0, False, 'external_range_unavailable'
+                ),
+                empty,
+                None,
+                intrinsics,
+                None,
+                [],
+            )
+        left_points, right_points = self._metric_points_with_history(
+            left_points, right_points
+        )
+        polynomial_order = int(
+            self.get_parameter('metric_polynomial_order').value
+        )
+        if min(left_points.shape[0], right_points.shape[0]) < 4:
+            polynomial_order = 1
+        result = self._finish_metric_command(
+            observation,
+            left_points,
+            right_points,
+            intrinsics,
+            calibrated,
+            polynomial_order,
+        )
+        return (*result, tracks)
+
     def _build_metric_command(
         self, observation, mask, image_width, image_height
     ):
@@ -875,6 +1171,24 @@ class RedBoundaryFollower(Node):
         left_points, right_points = self._metric_points_with_history(
             left_points, right_points
         )
+        return self._finish_metric_command(
+            observation,
+            left_points,
+            right_points,
+            intrinsics,
+            calibrated,
+            polynomial_order,
+        )
+
+    def _finish_metric_command(
+        self,
+        observation,
+        left_points,
+        right_points,
+        intrinsics,
+        calibrated,
+        polynomial_order,
+    ):
         boundary_points = (left_points, right_points)
         support_confidence = min(
             1.0,
@@ -1055,15 +1369,20 @@ class RedBoundaryFollower(Node):
 
         return local_history(1), local_history(2)
 
-    def _publish_metric_boundaries(self, source, boundary_points):
+    def _publish_metric_boundaries(self, source, boundary_tracks):
         if not self.get_parameter('publish_metric_boundaries').value:
             return
-        left_points, right_points = boundary_points
-        points = np.vstack((left_points, right_points))
-        intensity = np.concatenate((
-            np.ones(left_points.shape[0], dtype=np.float32),
-            np.full(right_points.shape[0], 2.0, dtype=np.float32),
-        ))
+        tracks = [
+            np.asarray(track, dtype=np.float32).reshape(-1, 3)
+            for track in boundary_tracks if np.asarray(track).size
+        ]
+        if not tracks:
+            return
+        points = np.vstack(tracks)
+        intensity = np.concatenate([
+            np.full(track.shape[0], index + 1, dtype=np.float32)
+            for index, track in enumerate(tracks)
+        ])
         header = Header(
             stamp=source.header.stamp,
             frame_id=str(self.get_parameter('base_frame').value),

@@ -1,0 +1,48 @@
+ribbon_metric_ranger:
+  ros__parameters:
+    mode: stereo
+    primary_image_topic: /front_camera/image
+    primary_camera_info_topic: /front_camera/camera_info
+    secondary_image_topic: /camera/color/image_raw
+    secondary_camera_info_topic: /camera/color/camera_info
+    output_cloud_topic: /red_boundary/ranged_boundary_cloud
+    valid_topic: /red_boundary/range_valid
+    status_topic: /red_boundary/range_status
+    debug_image_topic: /red_boundary/range_debug_image
+    base_frame: base_footprint
+
+    # Never set true from the nominal 5 cm measurement alone. Calibrate both
+    # intrinsics and the full six-degree-of-freedom transform first.
+    extrinsics_verified: false
+    use_tf_extrinsics: true
+    auxiliary_to_primary_translation_xyz: [0.0, -0.05, 0.0]
+    auxiliary_to_primary_quaternion_xyzw: [0.0, 0.0, 0.0, 1.0]
+    primary_to_base_translation_xyz: [0.30, 0.0, 0.65]
+    primary_to_base_quaternion_xyzw: [0.5, -0.5, 0.5, -0.5]
+
+    processing_width: 960
+    maximum_sync_offset_s: 0.08
+    auxiliary_timeout_s: 0.35
+    sample_spacing_px: 12.0
+    minimum_range_m: 0.30
+    maximum_range_m: 12.0
+    minimum_points_per_track: 4
+    minimum_match_fraction: 0.25
+    minimum_range_confidence: 0.25
+    epipolar_tolerance_px: 2.5
+    maximum_reprojection_error_px: 2.0
+    minimum_ray_angle_deg: 0.15
+    stereo_patch_radius: 4
+    filter_ribbon_height: true
+    expected_ribbon_height_m: 0.80
+    ribbon_height_tolerance_m: 0.40
+
+    hue_low_max: 12
+    hue_high_min: 165
+    saturation_min: 100
+    value_min: 70
+    morphology_kernel: 5
+    component_min_area_fraction: 0.0008
+    component_min_span_fraction: 0.12
+    component_min_aspect_ratio: 7.0
+

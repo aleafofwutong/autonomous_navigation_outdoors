@@ -12,9 +12,12 @@
   <div>
     <div class="eyebrow">COPPER HAMMER · M1</div>
     <h1>导航与安全监控</h1>
-    <div class="subtitle">实机状态 · 手动建图 · 点对点导航 · 自主探索</div>
+    <div class="subtitle" id="target-subtitle">手动建图 · 点对点导航 · 自主探索</div>
   </div>
-  <div class="mode-badge">AUTONOMY + ESTOP</div>
+  <nav class="target-switch" aria-label="运行目标">
+    <a id="target-simulation" href="http://127.0.0.1:8082/">仿真</a>
+    <a id="target-robot" href="http://100.68.24.27:8081/">真机</a>
+  </nav>
 </header>
 
 <section class="statusbar" aria-label="状态摘要">
@@ -28,7 +31,7 @@
   <div class="stat" id="st-estop"><span class="k">急停回路</span><strong id="v-estop">--</strong></div>
 </section>
 
-<div id="notice" class="notice warn">正在连接 Orin 状态服务</div>
+<div id="notice" class="notice warn">正在连接状态服务</div>
 
 <main>
   <section class="panel" aria-labelledby="robot-title">
@@ -92,15 +95,34 @@
       <div><dt>地图更新延迟</dt><dd id="map-age">--</dd></div>
       <div><dt>当前模式</dt><dd id="navigation-mode">--</dd></div>
       <div><dt>导航控制状态</dt><dd id="navigation-control-state">--</dd></div>
-      <div><dt>实机速度门</dt><dd id="navigation-command-gate">--</dd></div>
+      <div><dt id="command-gate-label">速度门</dt><dd id="navigation-command-gate">--</dd></div>
       <div><dt>控制结果</dt><dd id="navigation-control-result">--</dd></div>
     </dl>
+  </section>
+
+  <section class="cloud-section" aria-labelledby="cloud-title">
+    <div class="section-heading">
+      <div><span class="section-index">03</span><h2 id="cloud-title">三维点云</h2></div>
+      <div class="cloud-actions">
+        <select id="cloud-source" aria-label="点云来源">
+          <option value="registered">01 时间配准</option>
+          <option value="geometry">02 几何过滤</option>
+          <option value="voxel">03 体素降采样</option>
+          <option value="denoised" selected>04 离群点去噪</option>
+        </select>
+        <button id="btn-cloud" type="button">获取单帧</button>
+      </div>
+    </div>
+    <div id="cloud-viewport" class="cloud-viewport" role="img" aria-label="三维点云查看器">
+      <span id="cloud-empty">尚未获取点云</span>
+    </div>
+    <div id="cloud-meta" class="cloud-meta">--</div>
   </section>
 
   <section class="panel safety-panel" aria-labelledby="safety-title">
     <div class="section-heading">
       <div>
-        <span class="section-index">03</span>
+        <span class="section-index">04</span>
         <h2 id="safety-title">安全回路</h2>
       </div>
       <span class="safety-lock">ONE-WAY</span>
@@ -124,7 +146,7 @@
 
 <footer>
   <span>状态显示：/terrain_strategy/state · /terrain_explorer/status · /terrain_map/costmap</span>
-  <span>实机输出：/terrain_strategy/cmd_move_norm · 急停：/robot_gateway/safety/soft_estop_cmd</span>
+  <span id="output-caption">速度输出与急停按当前目标隔离</span>
 </footer>
 </body>
 </html>

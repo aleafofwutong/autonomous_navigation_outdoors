@@ -77,11 +77,40 @@ red_boundary_follower:
     near_fraction: 0.88
     cluster_distance_fraction: 0.12
     min_lane_width_fraction: 0.16
+    # Reject compact red objects before Hough fitting. The physical tape is
+    # long and thin; the extinguisher and signs observed indoors are not.
+    component_min_area_fraction: 0.0008
+    component_min_span_fraction: 0.12
+    component_min_aspect_ratio: 7.0
 
     # The elevated ribbon is projected to the road edge directly below it.
     # Replace the fallback FOV and camera pose with measured calibration before
     # using the metric boundary cloud as a planning constraint.
     publish_metric_boundaries: true
+    # Set to external for calibrated stereo/depth clouds. External mode is
+    # fail-closed and never uses monocular tape-width or height ranging.
+    metric_range_mode: monocular
+    external_range_cloud_topic: /red_boundary/ranged_boundary_cloud
+    external_range_valid_topic: /red_boundary/range_valid
+    external_range_timeout_s: 0.35
+    external_range_sync_tolerance_s: 0.25
+    # Semantic mapping accepts a single long tape segment and estimates range
+    # from the known four-centimetre physical width. It is separate from the
+    # strict two-boundary gate used for motion.
+    processing_width: 640
+    opencv_threads: 1
+    semantic_ribbon_width: 0.04
+    semantic_min_component_area_fraction: 0.0008
+    semantic_min_component_span_fraction: 0.12
+    semantic_min_component_aspect_ratio: 7.0
+    semantic_sample_spacing_px: 28.0
+    semantic_maximum_tracks: 4
+    # The physical course uses straight tape segments. Reject unstable
+    # monocular range estimates instead of mapping them as curved obstacles.
+    semantic_straight_line_only: true
+    semantic_line_maximum_residual_m: 0.30
+    semantic_line_minimum_span_m: 0.40
+    semantic_line_minimum_inlier_fraction: 0.60
     require_camera_info: true
     camera_pose_verified: false
     horizontal_fov_deg: 90.0

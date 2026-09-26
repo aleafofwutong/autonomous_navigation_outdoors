@@ -1,0 +1,25 @@
+{
+  mode: "client",
+  connect: {
+    endpoints: ["tcp/192.168.168.100:7447"],
+    timeout_ms: -1,
+    exit_on_failure: true,
+  },
+  listen: { endpoints: ["tcp/127.0.0.1:0"] },
+  scouting: {
+    multicast: { enabled: false },
+    gossip: { enabled: false },
+  },
+  transport: {
+    unicast: { qos: { enabled: true } },
+    shared_memory: { enabled: false },
+  },
+
+  // The robot and operator PC can temporarily disagree on wall time after
+  // boot. Ignoring Zenoh transport timestamps keeps this receive-only link
+  // usable; ROS message header stamps remain unchanged.
+  timestamping: {
+    enabled: { router: false, peer: false, client: false },
+    drop_future_timestamp: false,
+  },
+}

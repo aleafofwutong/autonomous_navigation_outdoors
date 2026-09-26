@@ -86,10 +86,84 @@ def test_vertical_span_detects_overhang():
     grid = make_grid()
     set_surface(grid, np.zeros((11, 11), dtype=np.float32))
     grid.maximum[5, 5] = 0.60
+    grid.overhang_evidence[5, 5] = grid.limits.overhang_evidence_threshold
     grid.recompute_layers()
 
     assert grid.overhang[5, 5]
     assert grid.cost[5, 5] == LETHAL_COST
+
+
+def test_vertical_span_without_temporal_evidence_is_not_an_overhang():
+    grid = make_grid()
+    set_surface(grid, np.zeros((11, 11), dtype=np.float32))
+    grid.maximum[5, 5] = 0.60
+    grid.recompute_layers()
+
+    assert not grid.overhang[5, 5]
+    assert grid.cost[5, 5] < LETHAL_COST
+
+
+def test_overhang_requires_repeated_scan_evidence_and_then_clears():
+    grid = ElevationGrid(
+        resolution=0.1,
+        width=11,
+        height=11,
+        origin_x=0.0,
+        origin_y=0.0,
+        limits=TerrainLimits(
+            overhang_min_span=0.45,
+            overhang_evidence_threshold=4,
+            overhang_hit_increment=3,
+            overhang_decay_per_cloud=1,
+            overhang_evidence_max=10,
+        ),
+    )
+    vertical = np.array([
+        [0.55, 0.55, 0.0],
+        [0.55, 0.55, 0.60],
+    ], dtype=np.float32)
+    ground = np.array([[0.55, 0.55, 0.0]], dtype=np.float32)
+
+    grid.update(vertical)
+    assert not grid.overhang[5, 5]
+
+    grid.update(vertical)
+    assert grid.overhang[5, 5]
+    assert grid.cost[5, 5] == LETHAL_COST
+
+    grid.update(ground)
+    assert grid.overhang[5, 5]
+    grid.update(ground)
+    assert not grid.overhang[5, 5]
+
+
+def test_stale_overhang_evidence_decays_when_other_cells_are_observed():
+    grid = ElevationGrid(
+        resolution=0.1,
+        width=11,
+        height=11,
+        origin_x=0.0,
+        origin_y=0.0,
+        limits=TerrainLimits(
+            overhang_evidence_threshold=4,
+            overhang_hit_increment=3,
+            overhang_decay_per_cloud=1,
+            overhang_evidence_max=10,
+        ),
+    )
+    vertical = np.array([
+        [0.55, 0.55, 0.0],
+        [0.55, 0.55, 0.60],
+    ], dtype=np.float32)
+    other_ground = np.array([[0.15, 0.15, 0.0]], dtype=np.float32)
+    grid.update(vertical)
+    grid.update(vertical)
+    assert grid.overhang[5, 5]
+
+    grid.update(other_ground)
+    grid.update(other_ground)
+
+    assert not grid.overhang[5, 5]
 
 
 def test_enclosed_unknown_cell_is_negative_obstacle():
@@ -142,6 +216,7 @@ def test_robot_footprint_preserves_real_overhang_span():
     set_surface(grid, np.zeros((11, 11), dtype=np.float32))
     row, column = grid.world_to_cell(0.55, 0.55)
     grid.maximum[row, column] = 0.70
+    grid.overhang_evidence[row, column] = grid.limits.overhang_evidence_threshold
     grid.recompute_layers()
     assert grid.overhang[row, column]
 

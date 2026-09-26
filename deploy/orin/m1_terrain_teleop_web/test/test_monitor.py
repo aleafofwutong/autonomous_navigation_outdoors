@@ -7,11 +7,13 @@ import pytest
 from fastapi.testclient import TestClient
 
 from m1_terrain_teleop_web.monitor_protocol import validate_message
+from m1_terrain_teleop_web.ros_bridge import validate_simulation_environment
 from m1_terrain_teleop_web.web_server import create_app
 
 
 class FakeBridge:
     def __init__(self):
+        self.target = 'simulation'
         self.clients = set()
         self.estop_count = 0
         self.navigation_requests = []
@@ -61,6 +63,15 @@ class FakeBridge:
     def client_disconnected(self, client_id):
         self.clients.discard(client_id)
 
+    def pointcloud_snapshot(self, source):
+        if source not in ('raw', 'downsampled'):
+            raise ValueError('invalid source')
+        if source == 'raw':
+            return None
+        return {'source': source, 'frame_id': 'map',
+                'points': [[0.2, 0.3, 0.4]], 'total_points': 1,
+                'age_s': 0.0}
+
 
 @pytest.fixture
 def app_client():
@@ -93,6 +104,22 @@ def test_protocol_accepts_navigation_heartbeat_and_latched_estop():
     }) == (False, 'invalid_navigation_mode', None)
 
 
+def test_simulation_configuration_cannot_enter_robot_ros_domain():
+    config = {'runtime.target': 'simulation', 'web.host': '127.0.0.1'}
+    safe = {'ROS_DOMAIN_ID': '92', 'ROS_LOCALHOST_ONLY': '1'}
+    validate_simulation_environment(config, safe)
+    for environment in (
+            {'ROS_DOMAIN_ID': '24', 'ROS_LOCALHOST_ONLY': '1'},
+            {'ROS_DOMAIN_ID': '92', 'ROS_LOCALHOST_ONLY': '0'}):
+        with pytest.raises(ValueError):
+            validate_simulation_environment(config, environment)
+    with pytest.raises(ValueError):
+        validate_simulation_environment(
+            {**config, 'web.host': '0.0.0.0'}, safe)
+    validate_simulation_environment(
+        {'runtime.target': 'robot', 'web.host': '0.0.0.0'}, {})
+
+
 @pytest.mark.parametrize('kind', [
     'teleop_arm', 'teleop_disarm', 'key_state', 'zero', 'set_scale',
     'move', 'cmd_vel', 'start_exploration', 'stop_exploration',
@@ -112,14 +139,28 @@ def test_protocol_rejects_malformed_and_unknown_messages():
 
 def test_http_is_read_only_and_exposes_monitor_health(app_client):
     client, _ = app_client
-    for endpoint in ('/', '/app.js', '/style.css', '/api/status', '/api/health'):
+    for endpoint in ('/', '/app.js', '/style.css', '/pointcloud_viewer.js',
+                     '/vendor/three.module.min.js', '/api/status', '/api/health'):
         assert client.get(endpoint).status_code == 200
     health = client.get('/api/health').json()
     assert health['mode'] == 'DISPLAY_NAVIGATION_ESTOP'
     assert health['motion_control_available'] is False
     assert health['autonomous_navigation_control_available'] is True
+    assert health['target'] == 'simulation'
     for verb in ('post', 'put', 'patch', 'delete'):
         assert getattr(client, verb)('/api/status').status_code == 405
+
+
+def test_pointcloud_requires_explicit_get_and_bounds_sources(app_client):
+    client, _ = app_client
+    response = client.get('/api/pointcloud?source=downsampled')
+    assert response.status_code == 200
+    assert response.json()['points'] == [[0.2, 0.3, 0.4]]
+    assert response.headers['cache-control'] == 'no-store'
+    assert client.get('/api/pointcloud?source=raw').status_code == 503
+    assert client.get('/api/pointcloud?source=arbitrary').status_code == 400
+    assert client.get('/vendor/unknown.js').status_code == 404
+    assert client.post('/api/pointcloud').status_code == 405
 
 
 def test_status_websocket_rejects_motion_and_acknowledges_estop(app_client):
@@ -175,6 +216,9 @@ def test_frontend_has_only_navigation_and_estop_controls():
     assert 'id="btn-navigation-start"' in html
     assert 'id="btn-p2p-start"' in html
     assert 'id="btn-navigation-stop"' in html
+    assert 'id="target-simulation"' in html
+    assert 'id="target-robot"' in html
+    assert 'id="btn-cloud"' in html
     assert '急停' in html
     for forbidden in ('↑ 前进', '↓ 后退', '← 左移', '→ 右移',
                       '启用键盘控制', '恢复急停', 'btn-arm', 'btn-scale',

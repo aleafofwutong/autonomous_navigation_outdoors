@@ -4,8 +4,10 @@ bt_navigator:
     global_frame: map
     robot_base_frame: base_footprint
     odom_topic: /odom
-    bt_loop_duration: 10
-    default_server_timeout: 20
+    bt_loop_duration: 50
+    # Milliseconds. The default 20 ms caused false action acknowledgement
+    # timeouts on the loaded Orin and started overlapping recovery behaviors.
+    default_server_timeout: 1000
     default_nav_to_pose_bt_xml: NAV_TO_POSE_BT_XML
     default_nav_through_poses_bt_xml: NAV_THROUGH_POSES_BT_XML
     plugin_lib_names:
@@ -38,7 +40,9 @@ bt_navigator_navigate_through_poses_rclcpp_node:
 controller_server:
   ros__parameters:
     use_sim_time: false
-    controller_frequency: 20.0
+    # The Python mapping/perception pipeline leaves insufficient CPU margin
+    # for a reliable 20 Hz MPPI loop on Orin.
+    controller_frequency: 10.0
     failure_tolerance: 0.5
     min_x_velocity_threshold: 0.01
     min_y_velocity_threshold: 0.01
@@ -59,22 +63,27 @@ controller_server:
       yaw_goal_tolerance: 0.15
     FollowPath:
       plugin: nav2_mppi_controller::MPPIController
-      time_steps: 60
-      model_dt: 0.05
-      batch_size: 1000
+      time_steps: 30
+      model_dt: 0.10
+      # Keep enough samples for low-speed obstacle avoidance without starving
+      # the front-lidar/terrain pipelines on the shared Orin CPU.
+      batch_size: 500
       iteration_count: 1
-      vx_std: 0.18
+      vx_std: 0.08
       vy_std: 0.0
-      wz_std: 0.50
-      vx_max: 0.65
-      vx_min: -0.12
+      wz_std: 0.25
+      # Match the real command gate (0.25 * 0.65 m/s and
+      # 0.35 * 1.20 rad/s). Predicting unclipped velocities made MPPI reject
+      # trajectories the physical robot would traverse much more slowly.
+      vx_max: 0.16
+      vx_min: -0.08
       vy_max: 0.0
-      wz_max: 1.20
+      wz_max: 0.42
       temperature: 0.30
       gamma: 0.015
       motion_model: DiffDrive
       visualize: false
-      regenerate_noises: false
+      regenerate_noises: true
       TrajectoryVisualizer:
         trajectory_step: 4
         time_step: 4
@@ -140,17 +149,17 @@ controller_server:
         cost_weight: 35.0
         # Stay above both the smoother's 0.01 deadband and velocities that a
         # quadruped gait controller cannot reliably execute.
-        deadband_velocities: [0.05, 0.0, 0.10]
+        deadband_velocities: [0.04, 0.0, 0.08]
     DWB:
       plugin: dwb_core::DWBLocalPlanner
       debug_trajectory_details: true
-      min_vel_x: -0.10
+      min_vel_x: -0.08
       min_vel_y: 0.0
-      max_vel_x: 0.55
+      max_vel_x: 0.16
       max_vel_y: 0.0
-      max_vel_theta: 1.20
+      max_vel_theta: 0.42
       min_speed_xy: 0.0
-      max_speed_xy: 0.55
+      max_speed_xy: 0.16
       min_speed_theta: 0.0
       acc_lim_x: 0.9
       acc_lim_y: 0.0
@@ -162,7 +171,7 @@ controller_server:
       vy_samples: 1
       # An odd count includes zero in the symmetric angular sample range.
       vtheta_samples: 33
-      sim_time: 1.6
+      sim_time: 3.0
       linear_granularity: 0.04
       angular_granularity: 0.025
       transform_tolerance: 0.25
@@ -198,7 +207,7 @@ local_costmap:
       footprint_padding: 0.02
       # obstacle_cloud is derived from this same full map. A second marking-only
       # layer would retain stale lethal cells after the terrain is reclassified.
-      plugins: [terrain_layer, inflation_layer]
+      plugins: [terrain_layer, local_obstacle_layer, inflation_layer]
       terrain_layer:
         plugin: nav2_costmap_2d::StaticLayer
         map_topic: /terrain_map/costmap
@@ -207,6 +216,34 @@ local_costmap:
         trinary_costmap: false
         lethal_cost_threshold: 100
         unknown_cost_value: 255
+      local_obstacle_layer:
+        plugin: nav2_costmap_2d::ObstacleLayer
+        enabled: true
+        footprint_clearing_enabled: true
+        combination_method: 1
+        observation_sources: local_marking local_clearing
+        local_marking:
+          topic: /terrain_map/local_obstacle_cloud
+          data_type: PointCloud2
+          marking: true
+          clearing: false
+          obstacle_min_range: 0.0
+          obstacle_max_range: 5.0
+          min_obstacle_height: -1.5
+          max_obstacle_height: 1.2
+          observation_persistence: 0.0
+          expected_update_rate: 0.20
+        local_clearing:
+          topic: /terrain_map/local_clearing_cloud
+          data_type: PointCloud2
+          marking: false
+          clearing: true
+          raytrace_min_range: 0.0
+          raytrace_max_range: 6.0
+          min_obstacle_height: -1.5
+          max_obstacle_height: 1.2
+          observation_persistence: 0.0
+          expected_update_rate: 0.20
       inflation_layer:
         plugin: nav2_costmap_2d::InflationLayer
         inflation_radius: 0.50
@@ -302,8 +339,8 @@ behavior_server:
     robot_base_frame: base_footprint
     transform_tolerance: 0.25
     simulate_ahead_time: 1.5
-    max_rotational_vel: 1.0
-    min_rotational_vel: 0.25
+    max_rotational_vel: 0.42
+    min_rotational_vel: 0.12
     rotational_acc_lim: 1.8
 
 waypoint_follower:
@@ -318,8 +355,8 @@ velocity_smoother:
     smoothing_frequency: 20.0
     scale_velocities: false
     feedback: OPEN_LOOP
-    max_velocity: [0.65, 0.0, 1.20]
-    min_velocity: [-0.12, 0.0, -1.20]
+    max_velocity: [0.16, 0.0, 0.42]
+    min_velocity: [-0.08, 0.0, -0.42]
     max_accel: [0.9, 0.0, 1.8]
     max_decel: [-1.2, 0.0, -2.0]
     odom_topic: /odom

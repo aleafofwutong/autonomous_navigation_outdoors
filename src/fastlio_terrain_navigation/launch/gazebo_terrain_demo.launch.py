@@ -30,6 +30,7 @@ def _prepare_launch(context):
         'exploration',
         'start_nav2',
         'synthetic_sensor',
+        'web_control',
     ):
         parse_launch_boolean(LaunchConfiguration(name).perform(context), name)
     acquire_process_lock('gazebo_demo')
@@ -47,6 +48,7 @@ def generate_launch_description():
     exploration = LaunchConfiguration('exploration')
     start_nav2 = LaunchConfiguration('start_nav2')
     synthetic_sensor = LaunchConfiguration('synthetic_sensor')
+    web_control = LaunchConfiguration('web_control')
 
     spawn_x30 = Node(
         package='gazebo_ros',
@@ -87,6 +89,9 @@ def generate_launch_description():
         DeclareLaunchArgument('exploration', default_value='true'),
         DeclareLaunchArgument('start_nav2', default_value='true'),
         DeclareLaunchArgument('synthetic_sensor', default_value='true'),
+        DeclareLaunchArgument('web_control', default_value='false'),
+        DeclareLaunchArgument('explorer_enabled', default_value='true'),
+        DeclareLaunchArgument('output_cmd_vel_topic', default_value='/cmd_vel'),
         OpaqueFunction(function=_prepare_launch),
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(
@@ -109,7 +114,17 @@ def generate_launch_description():
                 'rviz': rviz,
                 'start_nav2': start_nav2,
                 'exploration': exploration,
+                'explorer_enabled': LaunchConfiguration('explorer_enabled'),
+                'output_cmd_vel_topic': LaunchConfiguration('output_cmd_vel_topic'),
             }.items(),
+        ),
+        Node(
+            package='fastlio_terrain_navigation',
+            executable='simulation_command_gate',
+            name='simulation_command_gate',
+            output='screen',
+            condition=IfCondition(web_control),
+            parameters=[{'use_sim_time': True}],
         ),
         spawn_x30,
         Node(

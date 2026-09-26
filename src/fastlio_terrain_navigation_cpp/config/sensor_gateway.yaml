@@ -1,0 +1,36 @@
+sensor_gateway:
+  ros__parameters:
+    front_cloud_input: /front_lidar
+    rear_cloud_input: /rear_lidar
+    front_imu_input: /front_lidar/imu
+    rear_imu_input: /rear_lidar/imu
+    front_camera_input: /front_camera/image_compressed
+    rear_camera_input: /rear_camera/image_compressed
+    front_camera_info_input: /front_camera/camera_info
+    rear_camera_info_input: /rear_camera/camera_info
+
+    front_cloud_output: /remote/front_lidar
+    rear_cloud_output: /remote/rear_lidar
+    front_imu_output: /remote/front_lidar/imu
+    rear_imu_output: /remote/rear_lidar/imu
+    front_camera_output: /remote/front_camera/image_compressed
+    rear_camera_output: /remote/rear_camera/image_compressed
+    front_camera_info_output: /remote/front_camera/camera_info
+    rear_camera_info_output: /remote/rear_camera/camera_info
+    status_topic: /remote/sensor_gateway/status
+
+    # Remote visualization does not need the full 10 Hz raw clouds.
+    cloud_rate_hz: 3.0
+    imu_rate_hz: 50.0
+    camera_rate_hz: 5.0
+    voxel_size: 0.10
+    min_range: 0.35
+    max_range: 30.0
+    min_z: -3.0
+    max_z: 3.0
+
+    # Rear PPS is locked but GPRMC is absent. Recover its integer Unix epoch
+    # offset from the synchronized NX host clock on every boot.
+    align_rear_time: true
+    alignment_samples: 20
+    alignment_max_message_age: 0.90

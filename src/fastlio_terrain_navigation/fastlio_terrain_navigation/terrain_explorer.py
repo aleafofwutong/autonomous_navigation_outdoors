@@ -2,14 +2,14 @@
 
 import math
 import time
-from collections import deque
 from typing import List, Optional, Sequence, Tuple
 
 import numpy as np
 import rclpy
+from scipy import ndimage
 from action_msgs.msg import GoalStatus
 from geometry_msgs.msg import Point, Quaternion
-from nav2_msgs.action import NavigateToPose
+from nav2_msgs.action import NavigateToPose, Spin
 from nav_msgs.msg import OccupancyGrid, Odometry
 from rclpy.action import ActionClient
 from rclpy.node import Node
@@ -19,16 +19,6 @@ from std_srvs.srv import SetBool
 from visualization_msgs.msg import Marker, MarkerArray
 
 
-NEIGHBORS = (
-    (-1, -1),
-    (-1, 0),
-    (-1, 1),
-    (0, -1),
-    (0, 1),
-    (1, -1),
-    (1, 0),
-    (1, 1),
-)
 Candidate = Tuple[float, float, int, int]
 Exclusion = Tuple[float, float, float]
 TimedPoint = Tuple[float, float, float]
@@ -99,38 +89,22 @@ def _distance_field(
     source: np.ndarray, max_distance: Optional[int] = None
 ) -> np.ndarray:
     """Return an eight-connected distance field in grid cells."""
-    height, width = source.shape
-    distance = np.full((height, width), -1, dtype=np.int32)
-    queue = deque()
-    for row, column in zip(*np.nonzero(source)):
-        row = int(row)
-        column = int(column)
-        distance[row, column] = 0
-        queue.append((row, column))
-    while queue:
-        row, column = queue.popleft()
-        if (
-            max_distance is not None
-            and distance[row, column] >= max_distance
-        ):
-            continue
-        next_distance = int(distance[row, column]) + 1
-        for dy, dx in NEIGHBORS:
-            next_row = row + dy
-            next_column = column + dx
-            if not (0 <= next_row < height and 0 <= next_column < width):
-                continue
-            if distance[next_row, next_column] >= 0:
-                continue
-            distance[next_row, next_column] = next_distance
-            queue.append((next_row, next_column))
+    source = np.asarray(source, dtype=bool)
+    distance = np.full(source.shape, -1, dtype=np.int32)
+    if source.ndim != 2 or not np.any(source):
+        return distance
+    distance = ndimage.distance_transform_cdt(
+        ~source, metric='chessboard'
+    ).astype(np.int32, copy=False)
+    if max_distance is not None:
+        distance[distance > max_distance] = -1
     return distance
 
 
 def _reachable_distance(
     free: np.ndarray, start: Optional[Tuple[int, int]]
 ) -> np.ndarray:
-    """Return safe grid distance only through the robot's free component."""
+    """Return a distance lower bound only in the robot's free component."""
     height, width = free.shape
     distance = np.full((height, width), -1, dtype=np.int32)
     if not np.any(free) or start is None:
@@ -138,27 +112,23 @@ def _reachable_distance(
     start_row, start_column = start
     if not free[start_row, start_column]:
         return distance
-    distance[start_row, start_column] = 0
-    queue = deque([(start_row, start_column)])
-    while queue:
-        row, column = queue.popleft()
-        next_distance = int(distance[row, column]) + 1
-        for dy, dx in NEIGHBORS:
-            next_row = row + dy
-            next_column = column + dx
-            if not (0 <= next_row < height and 0 <= next_column < width):
-                continue
-            if not free[next_row, next_column]:
-                continue
-            if distance[next_row, next_column] >= 0:
-                continue
-            if dy and dx and (
-                not free[row, next_column]
-                or not free[next_row, column]
-            ):
-                continue
-            distance[next_row, next_column] = next_distance
-            queue.append((next_row, next_column))
+    seed = np.zeros_like(free, dtype=bool)
+    seed[start_row, start_column] = True
+    # Four-connected propagation has the same components as the former
+    # eight-connected flood fill with diagonal corner cutting forbidden.
+    reachable = ndimage.binary_propagation(
+        seed,
+        structure=np.asarray(
+            ((0, 1, 0), (1, 1, 1), (0, 1, 0)), dtype=bool
+        ),
+        mask=free,
+    )
+    # The direct chessboard distance is a lower bound used only for ranking.
+    # Nav2 computes and collision-checks the actual route to the chosen goal.
+    distance = ndimage.distance_transform_cdt(
+        ~seed, metric='chessboard'
+    ).astype(np.int32, copy=False)
+    distance[~reachable] = -1
     return distance
 
 
@@ -384,16 +354,17 @@ class TerrainExplorer(Node):
         self.declare_parameter('costmap_topic', '/terrain_map/costmap')
         self.declare_parameter('odometry_topic', '/terrain/odometry_3d')
         self.declare_parameter('action_name', '/navigate_to_pose')
+        self.declare_parameter('spin_action_name', '/spin')
         self.declare_parameter('frontier_clearance_m', 0.60)
         self.declare_parameter('obstacle_clearance_m', 0.35)
-        self.declare_parameter('path_clearance_m', 0.30)
+        self.declare_parameter('path_clearance_m', 0.10)
         self.declare_parameter('information_radius_m', 2.0)
         self.declare_parameter('distance_penalty', 0.35)
         self.declare_parameter('heading_penalty', 0.80)
         self.declare_parameter('min_goal_distance_m', 0.75)
         self.declare_parameter('goal_replan_period_s', 2.0)
         self.declare_parameter('goal_timeout_s', 120.0)
-        self.declare_parameter('goal_unsafe_confirmations', 3)
+        self.declare_parameter('goal_unsafe_confirmations', 5)
         self.declare_parameter('action_response_timeout_s', 15.0)
         self.declare_parameter('visited_goal_radius_m', 0.90)
         self.declare_parameter('failed_goal_radius_m', 1.75)
@@ -401,12 +372,15 @@ class TerrainExplorer(Node):
         self.declare_parameter('failed_goal_cooldown_s', 45.0)
         self.declare_parameter('min_map_gain_cells', 25)
         self.declare_parameter('minimum_known_cells', 100)
-        self.declare_parameter('completion_confirmations', 5)
+        self.declare_parameter('completion_confirmations', 8)
+        self.declare_parameter('completion_map_stability_cells', 25)
         self.declare_parameter('max_cost', 70)
         self.declare_parameter('bootstrap_scan_enabled', True)
         self.declare_parameter('bootstrap_scan_yaw_step_rad', math.pi / 2.0)
         self.declare_parameter('bootstrap_scan_max_turns', 4)
-        self.declare_parameter('bootstrap_scan_timeout_s', 20.0)
+        self.declare_parameter('bootstrap_scan_max_known_cells', 5000)
+        self.declare_parameter('bootstrap_scan_time_allowance_s', 25.0)
+        self.declare_parameter('bootstrap_scan_timeout_s', 30.0)
         self.declare_parameter('completion_recheck_period_s', 10.0)
         self.declare_parameter('enabled', True)
 
@@ -438,7 +412,9 @@ class TerrainExplorer(Node):
         self.visited_goals: List[Tuple[float, float]] = []
         self.failed_goals: List[TimedPoint] = []
         self.no_candidate_cycles = 0
+        self.no_candidate_known_cells: Optional[int] = None
         self.bootstrap_scan_attempts = 0
+        self.frontier_goal_attempted = False
         self.exploration_complete = False
         self.completion_known_cells = 0
         self.last_status = ''
@@ -460,6 +436,11 @@ class TerrainExplorer(Node):
             self,
             NavigateToPose,
             str(self.get_parameter('action_name').value),
+        )
+        self.spin_action_client = ActionClient(
+            self,
+            Spin,
+            str(self.get_parameter('spin_action_name').value),
         )
         self.marker_pub = self.create_publisher(
             MarkerArray, '/terrain_explorer/frontiers', 1
@@ -526,7 +507,9 @@ class TerrainExplorer(Node):
         self.enabled = requested
         if requested:
             self.no_candidate_cycles = 0
+            self.no_candidate_known_cells = None
             self.bootstrap_scan_attempts = 0
+            self.frontier_goal_attempted = False
             self.goal_unsafe_cycles = 0
             self.visited_goals.clear()
             self.failed_goals.clear()
@@ -698,7 +681,7 @@ class TerrainExplorer(Node):
             self._set_complete(False)
             self._publish_status('new reachable frontier detected; resuming')
         self.no_candidate_cycles = 0
-        self.bootstrap_scan_attempts = 0
+        self.no_candidate_known_cells = None
         _score, _negative_distance, row, column = candidates[0]
         x, y = _map_point(self.grid, row, column)
         self._send_goal(x, y, candidates[0])
@@ -720,10 +703,35 @@ class TerrainExplorer(Node):
             return
         if frontier_state == 'failed':
             self.no_candidate_cycles = 0
+            self.no_candidate_known_cells = known
             retry_seconds = self._failure_retry_seconds(now)
             self._publish_status(
                 'reachable frontier cooling down after failure (%.0f s)'
                 % retry_seconds
+            )
+            return
+        stable_delta = max(
+            1,
+            int(
+                self.get_parameter(
+                    'completion_map_stability_cells'
+                ).value
+            ),
+        )
+        if self.no_candidate_known_cells is None:
+            self.no_candidate_known_cells = known
+            self.no_candidate_cycles = 0
+            self._publish_status(
+                'waiting for terrain map to stabilize before completion'
+            )
+            return
+        map_delta = known - self.no_candidate_known_cells
+        if abs(map_delta) >= stable_delta:
+            self.no_candidate_known_cells = known
+            self.no_candidate_cycles = 0
+            self._publish_status(
+                'terrain map still updating (%+d cells); replanning'
+                % map_delta
             )
             return
         self.no_candidate_cycles += 1
@@ -751,11 +759,23 @@ class TerrainExplorer(Node):
             self.get_parameter('bootstrap_scan_enabled').value
         ):
             return False
+        if self.frontier_goal_attempted:
+            return False
         maximum = max(
             0,
             int(self.get_parameter('bootstrap_scan_max_turns').value),
         )
         if self.bootstrap_scan_attempts >= maximum:
+            return False
+        maximum_known = max(
+            0,
+            int(
+                self.get_parameter(
+                    'bootstrap_scan_max_known_cells'
+                ).value
+            ),
+        )
+        if known_cell_count(self.grid) >= maximum_known:
             return False
         if not point_is_traversable(
             self.grid,
@@ -768,25 +788,53 @@ class TerrainExplorer(Node):
                 'bootstrap scan blocked: robot cell is not traversable'
             )
             return False
-        if not self.action_client.server_is_ready():
-            self._publish_status('waiting_for_nav2_action_server')
+        if not self.spin_action_client.server_is_ready():
+            self._publish_status('waiting_for_nav2_spin_action_server')
             return True
         step = float(
             self.get_parameter('bootstrap_scan_yaw_step_rad').value
         )
         self.bootstrap_scan_attempts += 1
-        yaw = math.atan2(
-            math.sin(self.robot_yaw + step),
-            math.cos(self.robot_yaw + step),
-        )
-        self._send_goal(
-            self.robot_x,
-            self.robot_y,
-            None,
-            yaw_override=yaw,
-            goal_kind='bootstrap_scan',
-        )
+        self._send_spin_goal(step)
         return True
+
+    def _send_spin_goal(self, angle: float):
+        goal = Spin.Goal()
+        goal.target_yaw = float(angle)
+        allowance = max(
+            1.0,
+            float(
+                self.get_parameter(
+                    'bootstrap_scan_time_allowance_s'
+                ).value
+            ),
+        )
+        goal.time_allowance.sec = int(allowance)
+        goal.time_allowance.nanosec = int(
+            round((allowance - int(allowance)) * 1_000_000_000)
+        )
+        if goal.time_allowance.nanosec >= 1_000_000_000:
+            goal.time_allowance.sec += 1
+            goal.time_allowance.nanosec = 0
+
+        self.goal_target = (self.robot_x, self.robot_y)
+        self.goal_kind = 'bootstrap_scan'
+        self.goal_unsafe_cycles = 0
+        self.goal_known_start = known_cell_count(self.grid)
+        self.goal_request_started = time.monotonic()
+        self.goal_request_future = self.spin_action_client.send_goal_async(
+            goal, feedback_callback=self._feedback_callback
+        )
+        self.goal_request_future.add_done_callback(
+            self._goal_response_callback
+        )
+        maximum = int(
+            self.get_parameter('bootstrap_scan_max_turns').value
+        )
+        self._publish_status(
+            'bootstrap scan turn %d/%d by %.2f rad'
+            % (self.bootstrap_scan_attempts, maximum, angle)
+        )
 
     def _send_goal(
         self,
@@ -799,6 +847,8 @@ class TerrainExplorer(Node):
         if not self.action_client.server_is_ready():
             self._publish_status('waiting_for_nav2_action_server')
             return
+        if goal_kind == 'frontier':
+            self.frontier_goal_attempted = True
         yaw = (
             math.atan2(y - self.robot_y, x - self.robot_x)
             if yaw_override is None else yaw_override
@@ -888,7 +938,11 @@ class TerrainExplorer(Node):
         if not self.enabled:
             self._cancel_active_goal('disabled')
             return
-        self._publish_status('navigating_to_frontier')
+        self._publish_status(
+            'scanning_in_place'
+            if self.goal_kind == 'bootstrap_scan'
+            else 'navigating_to_frontier'
+        )
 
     def _goal_result_callback(self, future):
         try:

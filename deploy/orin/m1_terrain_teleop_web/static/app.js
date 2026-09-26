@@ -42,6 +42,8 @@ if (typeof document !== "undefined") {
   let reconnectAttempt = 0;
   let estopPending = false;
   let navigationPending = false;
+  let cloudPending = false;
+  let cloudViewer = null;
 
   const send = payload => {
     if (socket?.readyState === WebSocket.OPEN) {
@@ -73,6 +75,21 @@ if (typeof document !== "undefined") {
     const navigationMode = MonitorModel.navigationMode(snapshot);
     const estopLatched = MonitorModel.estopLatched(snapshot);
     const navigationRunning = MonitorModel.navigationRunning(snapshot);
+    const simulation = snapshot?.monitor?.target === "simulation";
+
+    $("target-simulation").href = snapshot?.monitor?.simulation_url || "http://127.0.0.1:8082/";
+    $("target-robot").href = snapshot?.monitor?.robot_url || "http://100.68.24.27:8081/";
+    for (const [target, active] of [["simulation", simulation], ["robot", !simulation]]) {
+      const link = $(`target-${target}`);
+      link.classList.toggle("active", active);
+      if (active) link.setAttribute("aria-current", "page");
+      else link.removeAttribute("aria-current");
+    }
+    text("target-subtitle", simulation ? "Gazebo 仿真 · 手动建图 · 自主探索" :
+      "实机 · 手动建图 · 自主探索");
+    text("command-gate-label", simulation ? "仿真速度门" : "实机速度门");
+    text("output-caption", simulation ? "速度输出：/cmd_vel · 急停：/simulation/safety/soft_estop_cmd" :
+      "实机输出：/terrain_strategy/cmd_move_norm · 急停：/robot_gateway/safety/soft_estop_cmd");
 
     setStat("st-web", webLive ? "已连接" : "已断开", webLive ? "ok" : "bad");
     setStat("st-robot", strategyLive ? (s.connected ? "已连接" : "未连接") : "--",
@@ -123,7 +140,7 @@ if (typeof document !== "undefined") {
     text("navigation-mode", MODE_ZH[navigationMode] ?? navigationMode);
     text("navigation-control-state", navigation?.state);
     text("navigation-command-gate", navigation
-      ? (navigation.command_gate_enabled ? "已连接实机" : "已关闭") : "--");
+      ? (navigation.command_gate_enabled ? (simulation ? "已连接仿真" : "已连接实机") : "已关闭") : "--");
     text("navigation-control-result", navigation?.result);
 
     const startButton = $("btn-navigation-start");
@@ -139,6 +156,7 @@ if (typeof document !== "undefined") {
     pointButton.disabled = !startSafe || navigationPending
       || navigation?.requested === true;
     stopButton.disabled = !webLive || navigationPending;
+    $("btn-cloud").disabled = !webLive || cloudPending;
 
     text("s-software", s ? (s.software_estop_ok ? "正常" : "已触发") : "--");
     text("s-hardware", s ? (s.hardware_estop_ok ? "正常" : "已触发") : "--");
@@ -171,7 +189,7 @@ if (typeof document !== "undefined") {
       notice.textContent = navigationRunning
         ? navigationMode === "point_to_point"
           ? "点对点导航已就绪，等待 RViz Nav2 Goal"
-          : "自主探索运行中，速度与角速度已连接实机"
+          : `自主探索运行中，速度与角速度已连接${simulation ? "仿真" : "实机"}`
         : mapLive ? "手动建图中，自动速度输出已关闭" : "等待2.5D地图数据";
     }
   }
@@ -184,7 +202,9 @@ if (typeof document !== "undefined") {
 
   $("btn-navigation-start").addEventListener("click", () => {
     if (navigationPending || snapshot?.navigation_control?.requested) return;
-    if (!window.confirm("开始后机器狗将获取 SDK 控制权并按自主规划运动。确认开始？")) return;
+    const simulation = snapshot?.monitor?.target === "simulation";
+    if (!window.confirm(simulation ? "开始 Gazebo 自主探索？" :
+      "开始后机器狗将获取 SDK 控制权并按自主规划运动。确认开始？")) return;
     navigationPending = send({
       type: "set_navigation", enabled: true, mode: "exploration"
     });
@@ -193,7 +213,9 @@ if (typeof document !== "undefined") {
 
   $("btn-p2p-start").addEventListener("click", () => {
     if (navigationPending || snapshot?.navigation_control?.requested) return;
-    if (!window.confirm("启用后机器狗将获取 SDK 控制权；收到 RViz Nav2 Goal 后会运动。确认启用？")) return;
+    const simulation = snapshot?.monitor?.target === "simulation";
+    if (!window.confirm(simulation ? "启用 Gazebo 点对点导航？" :
+      "启用后机器狗将获取 SDK 控制权；收到 RViz Nav2 Goal 后会运动。确认启用？")) return;
     navigationPending = send({
       type: "set_navigation", enabled: true, mode: "point_to_point"
     });
@@ -204,6 +226,39 @@ if (typeof document !== "undefined") {
     if (navigationPending) return;
     navigationPending = send({type: "set_navigation", enabled: false});
     render();
+  });
+
+  $("btn-cloud").addEventListener("click", async () => {
+    if (cloudPending) return;
+    cloudPending = true;
+    render();
+    text("cloud-meta", "正在获取单帧点云…");
+    try {
+      const source = $("cloud-source").value;
+      const response = await fetch(`/api/pointcloud?source=${encodeURIComponent(source)}`, {
+        cache: "no-store"
+      });
+      if (!response.ok) throw new Error(response.status === 503 ? "暂无新鲜点云" : `HTTP ${response.status}`);
+      const cloud = await response.json();
+      if (!cloudViewer) {
+        const module = await import("/pointcloud_viewer.js");
+        cloudViewer = module.createCloudViewer($("cloud-viewport"));
+      }
+      cloudViewer.show(cloud.points);
+      const stageLabels = {
+        registered: "时间配准",
+        geometry: "几何过滤",
+        voxel: "体素降采样",
+        denoised: "离群点去噪"
+      };
+      text("cloud-meta", `${stageLabels[source] || source} · ${cloud.frame_id} · ${cloud.points.length.toLocaleString()} / ${cloud.total_points.toLocaleString()} 点 · ${cloud.age_s.toFixed(1)} s`);
+      $("cloud-empty")?.remove();
+    } catch (error) {
+      text("cloud-meta", error.message);
+    } finally {
+      cloudPending = false;
+      render();
+    }
   });
 
   function connect() {

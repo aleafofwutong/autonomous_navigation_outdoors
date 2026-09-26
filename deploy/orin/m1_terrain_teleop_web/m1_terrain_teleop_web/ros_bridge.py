@@ -2,15 +2,20 @@
 
 import copy
 import math
+import os
 import threading
 import time
 from datetime import datetime, timezone
 
 from action_msgs.srv import CancelGoal
 from m1_terrain_strategy_switcher.msg import StrategyState
-from nav_msgs.msg import OccupancyGrid
+from nav_msgs.msg import OccupancyGrid, Odometry
 from rclpy.node import Node
-from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
+from rclpy.qos import (
+    DurabilityPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data,
+)
+from sensor_msgs.msg import PointCloud2
+from sensor_msgs_py import point_cloud2
 from std_msgs.msg import Bool, String
 from std_srvs.srv import SetBool, Trigger
 
@@ -32,6 +37,17 @@ TRANSITION_FSM = {
 
 def _finite(value):
     return value if isinstance(value, (int, float)) and math.isfinite(value) else None
+
+
+def validate_simulation_environment(config, environment):
+    if config.get('runtime.target', 'robot') != 'simulation':
+        return
+    if (environment.get('ROS_DOMAIN_ID') != '92' or
+            environment.get('ROS_LOCALHOST_ONLY') != '1' or
+            config.get('web.host') not in ('127.0.0.1', '::1')):
+        raise ValueError(
+            'simulation requires ROS_DOMAIN_ID=92, '
+            'ROS_LOCALHOST_ONLY=1, and a loopback web host')
 
 
 def serialize_strategy(msg):
@@ -88,6 +104,10 @@ class MonitorBridge(Node):
             for key, value in defaults.items()
         }
         c = self.config
+        self.target = c.get('runtime.target', 'robot')
+        if self.target not in ('robot', 'simulation'):
+            raise ValueError('Invalid runtime.target')
+        validate_simulation_environment(c, os.environ)
         if not 1 <= c['web.port'] <= 65535:
             raise ValueError('Invalid web.port')
         if not c['web.host']:
@@ -124,6 +144,9 @@ class MonitorBridge(Node):
         self.navigation_errors = []
         self.command_gate_enabled = False
         self.command_gate_received = None
+        self.sim_odometry_received = None
+        self.sim_twist = None
+        self.latest_clouds = {}
 
         status_qos = QoSProfile(
             depth=1,
@@ -174,7 +197,100 @@ class MonitorBridge(Node):
             self._receive_command_gate,
             status_qos,
         )
+        for source, topic in (
+                ('registered', '/terrain_map/raw_cloud'),
+                ('geometry', '/terrain_map/filtered_cloud'),
+                ('voxel', '/terrain_map/voxel_cloud'),
+                ('denoised', c.get('ros.pointcloud_topic',
+                                   '/terrain_map/downsampled_cloud'))):
+            self.create_subscription(
+                PointCloud2, topic,
+                lambda message, name=source: self._receive_cloud(
+                    name, message),
+                qos_profile_sensor_data,
+            )
+        if self.target == 'simulation':
+            self.create_subscription(
+                Odometry, c.get('ros.sim_odometry_topic', '/odom'),
+                self._receive_sim_odometry, 20)
         self.create_timer(0.1, self._navigation_tick)
+
+    def _receive_sim_odometry(self, msg):
+        with self.lock:
+            self.sim_odometry_received = time.monotonic()
+            self.sim_twist = (
+                float(msg.twist.twist.linear.x),
+                float(msg.twist.twist.linear.y),
+                float(msg.twist.twist.angular.z),
+            )
+
+    def _receive_cloud(self, source, msg):
+        with self.lock:
+            self.latest_clouds[source] = (msg, time.monotonic())
+
+    def pointcloud_snapshot(self, source):
+        source = {
+            'raw': 'registered',
+            'downsampled': 'denoised',
+        }.get(source, source)
+        if source not in ('registered', 'geometry', 'voxel', 'denoised'):
+            raise ValueError('invalid pointcloud source')
+        with self.lock:
+            record = self.latest_clouds.get(source)
+        if record is None or time.monotonic() - record[1] > 5.0:
+            return None
+        msg, received = record
+        # ROS traffic remains local to the host. Only this bounded single
+        # frame is serialized to HTTP when an operator explicitly requests it.
+        samples = point_cloud2.read_points(
+            msg, field_names=('x', 'y', 'z'), skip_nans=True)
+        stride = max(1, math.ceil(len(samples) / 6000))
+        points = [
+            [round(float(value), 3) for value in row]
+            for row in samples[::stride]
+            if all(math.isfinite(float(value)) for value in row)
+        ]
+        return {
+            'source': source,
+            'frame_id': msg.header.frame_id,
+            'stamp': {'sec': msg.header.stamp.sec,
+                      'nanosec': msg.header.stamp.nanosec},
+            'age_s': round(max(0.0, time.monotonic() - received), 2),
+            'total_points': len(samples),
+            'points': points,
+        }
+
+    def _sim_strategy(self):
+        fresh = (
+            self.sim_odometry_received is not None and
+            time.monotonic() - self.sim_odometry_received <=
+            float(self.config['status.strategy_stale_timeout_s'])
+        )
+        velocity = self.sim_twist or (0.0, 0.0, 0.0)
+        return {
+            'available': fresh,
+            'age_s': (time.monotonic() - self.sim_odometry_received
+                      if self.sim_odometry_received is not None else None),
+            'reason': '' if fresh else 'SIMULATION_ODOMETRY_STALE',
+            'state': {
+                'connected': fresh, 'control_source': 0,
+                'current_motion_status': 'WALK' if self.command_gate_enabled
+                else 'BALANCE_STAND',
+                'fsm_state': 'SIMULATION', 'machine_status': 0,
+                'speed_level': 0, 'speed_line_mps': velocity[0],
+                'speed_translation_mps': velocity[1],
+                'speed_angle_radps': velocity[2],
+                'current_move_scale': None, 'strategy_armed': False,
+                'validated_terrain': 'UNKNOWN', 'robot_state_fresh': fresh,
+                'terrain_state_fresh': self.map_received is not None,
+                'software_estop_ok': not self.estop_requested,
+                'hardware_estop_ok': True,
+                'fault_latched': self.estop_requested,
+                'block_reason': 'SIMULATION_ESTOP_LATCHED'
+                if self.estop_requested else None,
+                'move_reason': 'GAZEBO_CMD_VEL',
+            },
+        }
 
     def _receive_strategy(self, msg):
         try:
@@ -192,9 +308,18 @@ class MonitorBridge(Node):
             self.exploration_received = time.monotonic()
 
     def _receive_exploration_complete(self, msg):
+        stop_completed_exploration = False
         with self.lock:
             self.exploration_complete = bool(msg.data)
             self.exploration_received = time.monotonic()
+            stop_completed_exploration = (
+                self.exploration_complete
+                and self.navigation_requested
+                and self.navigation_mode == 'exploration'
+            )
+        if stop_completed_exploration:
+            self.request_navigation(
+                False, stop_reason='exploration complete')
 
     def _receive_map(self, msg):
         known = sum(1 for value in msg.data if value >= 0)
@@ -240,6 +365,8 @@ class MonitorBridge(Node):
                 float(self.config['status.strategy_stale_timeout_s']),
                 'STRATEGY_STATE',
             )
+            if self.target == 'simulation':
+                strategy = self._sim_strategy()
             exploration_value = {
                 'status': self.exploration_status,
                 'complete': self.exploration_complete,
@@ -261,6 +388,11 @@ class MonitorBridge(Node):
                     'server_time': time.monotonic(),
                     'client_count': len(self.web_clients),
                     'mode': 'DISPLAY_NAVIGATION_ESTOP',
+                    'target': self.target,
+                    'simulation_url': self.config.get(
+                        'frontend.simulation_url', 'http://127.0.0.1:8082/'),
+                    'robot_url': self.config.get(
+                        'frontend.robot_url', 'http://100.68.24.27:8081/'),
                 },
                 'strategy': strategy,
                 'exploration': exploration,
@@ -294,6 +426,11 @@ class MonitorBridge(Node):
             }
 
     def _navigation_services_ready(self):
+        if self.target == 'simulation':
+            return all(client.service_is_ready() for client in (
+                self.explorer_enable_client, self.command_gate_client,
+                self.navigation_cancel_client,
+            ))
         return all(client.service_is_ready() for client in (
             self.take_control_client,
             self.release_control_client,
@@ -307,6 +444,19 @@ class MonitorBridge(Node):
         now = time.monotonic()
         if self.estop_requested:
             return 'SOFTWARE_ESTOP_LATCHED'
+        if self.target == 'simulation':
+            if (self.sim_odometry_received is None or now -
+                    self.sim_odometry_received > float(
+                        self.config['status.strategy_stale_timeout_s'])):
+                return 'SIMULATION_ODOMETRY_UNAVAILABLE'
+            if (self.map_state is None or self.map_received is None or
+                    now - self.map_received > float(
+                        self.config['status.map_stale_timeout_s']) or
+                    self.map_state['known_cells'] <= 0):
+                return 'TERRAIN_MAP_UNAVAILABLE'
+            if not self._navigation_services_ready():
+                return 'NAVIGATION_SERVICE_UNAVAILABLE'
+            return ''
         if (
             self.strategy_state is None
             or self.strategy_received is None
@@ -392,8 +542,17 @@ class MonitorBridge(Node):
                 self.navigation_requested = True
                 self.navigation_mode = mode
                 self.navigation_errors = []
-                self.navigation_state = 'STARTING_TAKE_CONTROL'
-                self.navigation_result = 'requesting SDK control'
+                self.navigation_state = (
+                    'STARTING_EXPLORER' if self.target == 'simulation'
+                    else 'STARTING_TAKE_CONTROL')
+                self.navigation_result = (
+                    'configuring simulator exploration'
+                    if self.target == 'simulation' else 'requesting SDK control')
+            if self.target == 'simulation':
+                self._call_set_bool(
+                    self.explorer_enable_client, mode == 'exploration',
+                    generation, self._start_explorer_done, 'EXPLORER')
+                return True, ''
             self._call_trigger(
                 self.take_control_client, generation,
                 self._take_control_done, 'TAKE_CONTROL')
@@ -464,6 +623,13 @@ class MonitorBridge(Node):
             return
         if not success:
             self._start_failed(generation, 'EXPLORER_ENABLE_FAILED: ' + message)
+            return
+        if self.target == 'simulation':
+            self._set_navigation_state('STARTING_COMMAND_GATE',
+                                       'connecting Gazebo command output')
+            self._call_set_bool(
+                self.command_gate_client, True, generation,
+                self._start_gate_done, 'COMMAND_GATE')
             return
         self._set_navigation_state('STARTING_ARM', 'arming strategy')
         self._call_set_bool(
@@ -554,6 +720,9 @@ class MonitorBridge(Node):
         if not self._operation_current(generation, False):
             return
         self._record_stop_error(success, 'EXPLORER: ' + message)
+        if self.target == 'simulation':
+            self._stop_release_done(generation, True, 'simulation stopped')
+            return
         self._set_navigation_state('STOPPING_DISARM')
         self._call_set_bool(
             self.arm_client, False, generation,
@@ -589,7 +758,12 @@ class MonitorBridge(Node):
         with self.lock:
             self.estop_requested = True
             self.estop_requested_at = requested_at
-            self.strategy_disarm_result = 'REQUESTED'
+            self.strategy_disarm_result = (
+                'NOT_APPLICABLE' if self.target == 'simulation'
+                else 'REQUESTED')
+
+        if self.target == 'simulation':
+            return
 
         if not self.arm_client.service_is_ready():
             with self.lock:

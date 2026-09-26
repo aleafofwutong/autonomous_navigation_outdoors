@@ -1,0 +1,60 @@
+semantic_cloud_register:
+  ros__parameters:
+    input_cloud_topic: /front_lidar
+    odometry_topic: /odom/current_pose
+    output_cloud_topic: /navigation/front_cloud_registered
+    output_odometry_topic: /navigation/odometry_3d
+    status_topic: /navigation/cloud_registration_status
+    map_frame: odom
+    sensor_translation: [0.36615, 0.0, 0.0]
+    sensor_rotation_xyzw: [0.0, 0.707106781187, 0.0, 0.707106781187]
+    maximum_pose_time_error_s: 0.10
+    pose_history_duration_s: 3.0
+    maximum_output_rate_hz: 10.0
+
+ribbon_lidar_fusion:
+  ros__parameters:
+    lidar_topic: /front_lidar
+    mask_topic: /red_boundary/mask
+    camera_info_topic: /remote/front_camera/camera_info
+    output_cloud_topic: /red_boundary/lidar_fused_cloud
+    valid_topic: /red_boundary/lidar_fusion_valid
+    status_topic: /red_boundary/lidar_fusion_status
+    base_frame: base_link
+    # Keep false until lidar-to-camera optical extrinsics have been measured
+    # on the physical dog. The node fails closed instead of inventing depth.
+    extrinsics_verified: false
+    lidar_to_camera_translation: [0.0, 0.0, 0.0]
+    lidar_to_camera_rotation_xyzw: [0.0, 0.0, 0.0, 1.0]
+    lidar_to_base_translation: [0.36615, 0.0, 0.0]
+    lidar_to_base_rotation_xyzw: [0.0, 0.707106781187, 0.0, 0.707106781187]
+    maximum_time_difference_s: 0.12
+    mask_search_radius_px: 2
+    minimum_depth: 0.20
+    maximum_depth: 15.0
+    minimum_matched_points: 3
+
+local_terrain_map:
+  ros__parameters:
+    input_cloud_topic: /navigation/front_cloud_registered
+    odometry_topic: /odom/current_pose
+    ribbon_cloud_topic: /red_boundary/lidar_fused_cloud
+    output_grid_topic: /terrain_map/local_obstacle_grid
+    output_cloud_topic: /terrain_map/local_obstacle_cloud
+    output_clearing_cloud_topic: /terrain_map/local_clearing_cloud
+    status_topic: /terrain_map/local_map_status
+    map_frame: odom
+    base_frame: base_link
+    update_frequency: 10.0
+    width: 6.0
+    height: 6.0
+    resolution: 0.10
+    minimum_range: 0.35
+    maximum_range: 6.0
+    self_filter_radius: 0.48
+    minimum_relative_z: -1.5
+    maximum_relative_z: 1.2
+    maximum_step_height: 0.35
+    maximum_slope_degrees: 35.0
+    minimum_points_per_cell: 2
+    ribbon_observation_ttl_s: 0.50

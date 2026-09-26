@@ -23,6 +23,21 @@ def points_in_sensor_range(points, x, y, sensor_range):
     return np.ascontiguousarray(points[visible])
 
 
+def add_gaussian_noise(points, xy_stddev, z_stddev, rng):
+    """Perturb one scan without changing the sampled world surface."""
+    if xy_stddev < 0.0 or z_stddev < 0.0:
+        raise ValueError(
+            'point cloud noise standard deviations must be nonnegative'
+        )
+    xyz = np.asarray(points, dtype=np.float32).reshape(-1, 3)
+    if not xyz.size or (xy_stddev == 0.0 and z_stddev == 0.0):
+        return np.ascontiguousarray(xyz.copy())
+    offsets = rng.normal(
+        loc=0.0, scale=(xy_stddev, xy_stddev, z_stddev), size=xyz.shape
+    )
+    return np.ascontiguousarray(xyz + offsets.astype(np.float32))
+
+
 class GazeboTerrainSensor(Node):
     def __init__(self):
         super().__init__('gazebo_terrain_sensor')
@@ -32,9 +47,14 @@ class GazeboTerrainSensor(Node):
         self.declare_parameter('sensor_range', 7.0)
         self.declare_parameter('cloud_period', 0.5)
         self.declare_parameter('surface_spacing', 0.10)
+        self.declare_parameter('noise_xy_stddev', 0.06)
+        self.declare_parameter('noise_z_stddev', 0.015)
+        self.declare_parameter('noise_seed', -1)
 
         self.map_frame = str(self.get_parameter('map_frame').value)
         self.sensor_range = float(self.get_parameter('sensor_range').value)
+        seed = int(self.get_parameter('noise_seed').value)
+        self.rng = np.random.default_rng(None if seed < 0 else seed)
         self.world_points = build_world_points(
             float(self.get_parameter('surface_spacing').value)
         )
@@ -67,6 +87,12 @@ class GazeboTerrainSensor(Node):
             return
         points = points_in_sensor_range(
             self.world_points, self.x, self.y, self.sensor_range
+        )
+        points = add_gaussian_noise(
+            points,
+            float(self.get_parameter('noise_xy_stddev').value),
+            float(self.get_parameter('noise_z_stddev').value),
+            self.rng,
         )
         header = Header(
             stamp=self.get_clock().now().to_msg(),

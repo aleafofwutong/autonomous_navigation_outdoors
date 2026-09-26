@@ -36,6 +36,10 @@ assert.match(html, /id="btn-estop"/);
 assert.match(html, /id="btn-navigation-start"/);
 assert.match(html, /id="btn-p2p-start"/);
 assert.match(html, /id="btn-navigation-stop"/);
+assert.match(html, /id="target-simulation"/);
+assert.match(html, /id="target-robot"/);
+assert.match(html, /id="btn-cloud"/);
+assert.match(javascript, /api\/pointcloud/);
 for (const forbidden of ["↑ 前进", "↓ 后退", "启用键盘控制", "恢复急停", "btn-arm", "data-key="]) {
   assert.equal(html.includes(forbidden), false);
 }

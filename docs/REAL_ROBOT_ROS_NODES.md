@@ -133,15 +133,18 @@ that the predicted body footprint remains between them. Main outputs are:
 /red_boundary/tracking_valid   complete tracking gate
 ```
 
-`/ribbon_costmap_fuser` converts valid metric boundary observations into lethal
-costs on `/terrain_map/ribbon_costmap`. The ribbon navigation launch routes all
-Nav2 commands through `/red_boundary_follower` in `nav2_guard` mode so invalid
-or stale camera/lidar data produces zero velocity.
+`/ribbon_costmap_fuser` converts camera ribbon observations into persistent
+lethal costs on `/terrain_map/ribbon_costmap`. The real autonomy stack starts
+this fuser in map-only mode; Nav2 and the frontier explorer consume the fused
+map, while the visual node's own motion output remains disabled.
 
-The real robot currently publishes no `/front_camera/camera_info`. Therefore
-metric ribbon projection is not enabled in the boot autonomy service until the
-head-camera intrinsics and pose are measured. Image-space mask and annotation
-can still be inspected without enabling motion.
+The real robot currently publishes no `/front_camera/camera_info`. The map-only
+path therefore filters long red tape components and estimates range from the
+known 4 cm physical tape width using the configured fallback field of view.
+Compact red lamps are rejected by component span and aspect ratio. This is
+sufficient for a semantic boundary layer, but it does not remove the stricter
+camera-calibration and camera-pose gates used by visual driving. The visual
+follower remains fail-closed until those calibrations are measured.
 
 ## Deployment ownership
 

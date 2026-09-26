@@ -5,6 +5,8 @@
   <maintainer email="keeper@example.com">keeper</maintainer><license>Apache-2.0</license>
   <buildtool_depend>ament_python</buildtool_depend>
   <exec_depend>rclpy</exec_depend><exec_depend>nav_msgs</exec_depend>
+  <exec_depend>sensor_msgs</exec_depend><exec_depend>sensor_msgs_py</exec_depend>
+  <exec_depend>fastlio_terrain_navigation</exec_depend>
   <exec_depend>action_msgs</exec_depend>
   <exec_depend>std_msgs</exec_depend><exec_depend>std_srvs</exec_depend>
   <exec_depend>m1_terrain_strategy_switcher</exec_depend><exec_depend>ament_index_python</exec_depend>

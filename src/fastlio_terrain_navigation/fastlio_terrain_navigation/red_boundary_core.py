@@ -25,6 +25,9 @@ class RedBoundaryConfig:
     near_fraction: float = 0.88
     cluster_distance_fraction: float = 0.12
     min_lane_width_fraction: float = 0.16
+    component_min_area_fraction: float = 0.0008
+    component_min_span_fraction: float = 0.12
+    component_min_aspect_ratio: float = 7.0
 
 
 @dataclass(frozen=True)
@@ -111,6 +114,39 @@ class GroundCorridor:
     center_curvature: float = 0.0
 
 
+def sample_ground_centerline(
+    corridor: GroundCorridor,
+    start_x: float,
+    maximum_distance: float,
+    count: int = 64,
+) -> np.ndarray:
+    """Sample the ribbon corridor center as ``x, y, yaw`` poses."""
+    start_x = max(
+        float(start_x), corridor.left.x_min, corridor.right.x_min
+    )
+    end_x = min(
+        float(maximum_distance),
+        max(
+            corridor.lookahead_x,
+            min(corridor.left.x_max, corridor.right.x_max),
+        ),
+    )
+    if end_x <= start_x:
+        return np.empty((0, 3), dtype=np.float32)
+    forward = np.linspace(start_x, end_x, max(2, int(count)))
+    lateral = 0.5 * np.asarray([
+        corridor.left.y_at(x) + corridor.right.y_at(x)
+        for x in forward
+    ])
+    center_slope = 0.5 * np.asarray([
+        corridor.left.slope_at(x) + corridor.right.slope_at(x)
+        for x in forward
+    ])
+    return np.column_stack((
+        forward, lateral, np.arctan(center_slope)
+    )).astype(np.float32)
+
+
 def _odd_kernel_size(value: int) -> int:
     value = max(1, int(value))
     return value if value % 2 else value + 1
@@ -141,6 +177,62 @@ def red_mask_bgr(image: np.ndarray, config: RedBoundaryConfig) -> np.ndarray:
     kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (size, size))
     mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, kernel)
     return cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel)
+
+
+def filter_ribbon_components(
+    mask: np.ndarray,
+    minimum_area_fraction: float = 0.0008,
+    minimum_span_fraction: float = 0.12,
+    minimum_aspect_ratio: float = 7.0,
+) -> np.ndarray:
+    """Keep long, thin red components that have physical tape geometry."""
+    mask = np.asarray(mask)
+    if mask.ndim != 2:
+        raise ValueError('expected a single-channel mask')
+    binary = np.asarray(mask > 0, dtype=np.uint8)
+    component_count, labels, statistics, _ = (
+        cv2.connectedComponentsWithStats(binary, connectivity=8)
+    )
+    height, width = binary.shape
+    minimum_area = max(
+        24,
+        int(round(height * width * float(minimum_area_fraction))),
+    )
+    minimum_span = max(12.0, width * float(minimum_span_fraction))
+    filtered = np.zeros_like(binary)
+    for label in range(1, component_count):
+        area = int(statistics[label, cv2.CC_STAT_AREA])
+        if area < minimum_area:
+            continue
+        rows, columns = np.nonzero(labels == label)
+        points = np.column_stack((columns, rows)).astype(np.float64)
+        if points.shape[0] < 8:
+            continue
+        centered = points - np.mean(points, axis=0)
+        covariance = centered.T @ centered / max(points.shape[0] - 1, 1)
+        eigenvalues, eigenvectors = np.linalg.eigh(covariance)
+        major_axis = eigenvectors[:, int(np.argmax(eigenvalues))]
+        minor_axis = np.array((-major_axis[1], major_axis[0]))
+        major_coordinate = centered @ major_axis
+        minor_coordinate = centered @ minor_axis
+        major_span = float(
+            np.percentile(major_coordinate, 98.0)
+            - np.percentile(major_coordinate, 2.0)
+        )
+        minor_span = max(
+            float(
+                np.percentile(minor_coordinate, 95.0)
+                - np.percentile(minor_coordinate, 5.0)
+            ),
+            1.0,
+        )
+        if (
+            major_span < minimum_span
+            or major_span / minor_span < float(minimum_aspect_ratio)
+        ):
+            continue
+        filtered[labels == label] = 255
+    return filtered
 
 
 def _line_parameters(segment: Sequence[int]):
@@ -209,8 +301,20 @@ def detect_red_boundaries(
     config: RedBoundaryConfig = RedBoundaryConfig(),
 ) -> Tuple[np.ndarray, Optional[LaneObservation]]:
     """Detect the two red road ribbons and estimate the visible corridor."""
-    mask = red_mask_bgr(image, config)
+    mask = filter_ribbon_components(
+        red_mask_bgr(image, config),
+        minimum_area_fraction=config.component_min_area_fraction,
+        minimum_span_fraction=config.component_min_span_fraction,
+        minimum_aspect_ratio=config.component_min_aspect_ratio,
+    )
     height, width = mask.shape
+    component_count, _ = cv2.connectedComponents(
+        np.asarray(mask > 0, dtype=np.uint8), connectivity=8
+    )
+    # A driveable corridor needs two physically separate tapes. This prevents
+    # the two long sides of one red object from becoming false lane edges.
+    if component_count - 1 < 2:
+        return mask, None
     min_length = max(12, int(width * config.min_line_length_fraction))
     max_gap = max(3, int(width * config.max_line_gap_fraction))
     lines = cv2.HoughLinesP(
@@ -485,6 +589,127 @@ def project_pixels_to_ribbon_ground(
     result = projected[valid]
     result[:, 2] = 0.0
     return np.ascontiguousarray(result, dtype=np.float32)
+
+
+def extract_width_ranged_ribbon_tracks(
+    mask: np.ndarray,
+    intrinsics: Sequence[float],
+    ribbon_width: float = 0.04,
+    camera_x: float = 0.0,
+    camera_y: float = 0.0,
+    camera_yaw: float = 0.0,
+    minimum_component_area_fraction: float = 0.0008,
+    minimum_component_span_fraction: float = 0.12,
+    minimum_component_aspect_ratio: float = 1.8,
+    sample_spacing_px: float = 28.0,
+    minimum_forward_distance: float = 0.20,
+    maximum_forward_distance: float = 8.0,
+    maximum_tracks: int = 4,
+) -> list[np.ndarray]:
+    """Range long red tape components from their known physical width.
+
+    This semantic-map path is deliberately independent of the two-sided road
+    corridor detector. A single tape may be mapped even when an occlusion
+    prevents safe visual following. The four-centimetre tape width provides
+    monocular scale; compact red lamps and signs are rejected by component
+    span and aspect ratio before projection.
+    """
+    mask = np.asarray(mask)
+    if mask.ndim != 2 or ribbon_width <= 0.0:
+        return []
+    fx, fy, cx, _ = (float(value) for value in intrinsics)
+    if fx <= 0.0 or fy <= 0.0:
+        raise ValueError('camera focal lengths must be positive')
+    binary = np.asarray(mask > 0, dtype=np.uint8)
+    component_count, labels, statistics, _ = (
+        cv2.connectedComponentsWithStats(binary, connectivity=8)
+    )
+    image_height, image_width = binary.shape
+    minimum_area = max(
+        24,
+        int(round(
+            image_height * image_width
+            * float(minimum_component_area_fraction)
+        )),
+    )
+    minimum_span = max(
+        12.0,
+        image_width * float(minimum_component_span_fraction),
+    )
+    focal_for_width = math.sqrt(fx * fy)
+    candidates = []
+    for label in range(1, component_count):
+        area = int(statistics[label, cv2.CC_STAT_AREA])
+        if area < minimum_area:
+            continue
+        rows, columns = np.nonzero(labels == label)
+        pixels = np.column_stack((columns, rows)).astype(np.float32)
+        if pixels.shape[0] < 8:
+            continue
+        centered = pixels - np.mean(pixels, axis=0)
+        covariance = centered.T @ centered / max(pixels.shape[0] - 1, 1)
+        eigenvalues, eigenvectors = np.linalg.eigh(covariance)
+        major_axis = eigenvectors[:, int(np.argmax(eigenvalues))]
+        minor_axis = np.array((-major_axis[1], major_axis[0]))
+        major_coordinate = centered @ major_axis
+        minor_coordinate = centered @ minor_axis
+        major_span = float(np.ptp(major_coordinate))
+        minor_span = max(float(np.ptp(minor_coordinate)), 1.0)
+        if (
+            major_span < minimum_span
+            or major_span / minor_span
+            < float(minimum_component_aspect_ratio)
+        ):
+            continue
+
+        spacing = max(float(sample_spacing_px), 4.0)
+        bin_count = max(2, int(math.ceil(major_span / spacing)))
+        edges = np.linspace(
+            float(np.min(major_coordinate)),
+            float(np.max(major_coordinate)),
+            bin_count + 1,
+        )
+        track = []
+        for index in range(bin_count):
+            in_bin = (
+                (major_coordinate >= edges[index])
+                & (
+                    (major_coordinate <= edges[index + 1])
+                    if index == bin_count - 1
+                    else (major_coordinate < edges[index + 1])
+                )
+            )
+            if np.count_nonzero(in_bin) < 8:
+                continue
+            local_minor = minor_coordinate[in_bin]
+            pixel_width = float(
+                np.percentile(local_minor, 95.0)
+                - np.percentile(local_minor, 5.0)
+            )
+            if pixel_width < 1.5:
+                continue
+            forward = focal_for_width * float(ribbon_width) / pixel_width
+            if not (
+                float(minimum_forward_distance) <= forward
+                <= float(maximum_forward_distance)
+            ):
+                continue
+            center = np.median(pixels[in_bin], axis=0)
+            lateral = -(float(center[0]) - cx) * forward / fx
+            cosine = math.cos(float(camera_yaw))
+            sine = math.sin(float(camera_yaw))
+            track.append((
+                float(camera_x) + cosine * forward - sine * lateral,
+                float(camera_y) + sine * forward + cosine * lateral,
+                0.0,
+            ))
+        if len(track) >= 2:
+            candidates.append((
+                area,
+                np.ascontiguousarray(track, dtype=np.float32),
+            ))
+    candidates.sort(key=lambda item: item[0], reverse=True)
+    return [track for _, track in candidates[:max(1, int(maximum_tracks))]]
 
 
 def transform_planar_ground_points(

@@ -22,8 +22,11 @@ def main():
     from .web_server import create_app
 
     share = Path(get_package_share_directory('m1_terrain_teleop_web'))
+    config_path = share / 'config/teleop_web.yaml'
+    if '--params-file' in sys.argv:
+        config_path = Path(sys.argv[sys.argv.index('--params-file') + 1])
     defaults = yaml.safe_load(
-        (share / 'config/teleop_web.yaml').read_text()
+        config_path.read_text()
     )['m1_terrain_teleop_web']['ros__parameters']
     rclpy.init()
     node = None

@@ -1,7 +1,7 @@
 <!-- Keep paths stable while allowing runtime planner/controller selection. -->
 <root main_tree_to_execute="MainTree">
   <BehaviorTree ID="MainTree">
-    <RecoveryNode number_of_retries="5" name="TerrainNavigation">
+    <RecoveryNode number_of_retries="1" name="TerrainNavigation">
       <PipelineSequence name="ReplanningPipeline">
         <PlannerSelector selected_planner="{selected_planner}"
                          default_planner="Smac2D"
@@ -40,15 +40,9 @@
           </RecoveryNode>
         </Fallback>
         <RecoveryNode number_of_retries="1" name="FollowTerrainPath">
-          <Fallback name="FallbackToDwbOnRepeatedControllerFailure">
-            <RecoveryNode number_of_retries="1"
-                          name="RetrySelectedControllerAfterLocalClear">
-              <FollowPath path="{path}"
-                          controller_id="{selected_controller}"/>
-              <ClearEntireCostmap
-                name="ClearLocalCostmapBeforeControllerRetry"
-                service_name="local_costmap/clear_entirely_local_costmap"/>
-            </RecoveryNode>
+          <Fallback name="FallbackToDwbOnControllerFailure">
+            <FollowPath path="{path}"
+                        controller_id="{selected_controller}"/>
             <FollowPath path="{path}" controller_id="DWB"/>
           </Fallback>
           <ClearEntireCostmap
@@ -58,19 +52,14 @@
       </PipelineSequence>
       <ReactiveFallback name="TerrainRecovery">
         <GoalUpdated/>
-        <RoundRobin name="RecoveryActions">
-          <Sequence>
-            <ClearEntireCostmap
-              name="ClearLocalCostmapRecovery"
-              service_name="local_costmap/clear_entirely_local_costmap"/>
-            <ClearEntireCostmap
-              name="ClearGlobalCostmapRecovery"
-              service_name="global_costmap/clear_entirely_global_costmap"/>
-          </Sequence>
-          <Spin spin_dist="1.0"/>
-          <Wait wait_duration="2.0"/>
-          <BackUp backup_dist="0.20" backup_speed="0.08"/>
-        </RoundRobin>
+        <Sequence>
+          <ClearEntireCostmap
+            name="ClearLocalCostmapRecovery"
+            service_name="local_costmap/clear_entirely_local_costmap"/>
+          <ClearEntireCostmap
+            name="ClearGlobalCostmapRecovery"
+            service_name="global_costmap/clear_entirely_global_costmap"/>
+        </Sequence>
       </ReactiveFallback>
     </RecoveryNode>
   </BehaviorTree>

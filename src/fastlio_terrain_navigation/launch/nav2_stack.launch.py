@@ -5,6 +5,7 @@ from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
+from nav2_common.launch import RewrittenYaml
 
 
 def generate_launch_description():
@@ -20,9 +21,19 @@ def generate_launch_description():
     )
     params_file = LaunchConfiguration('params_file')
     use_sim_time = LaunchConfiguration('use_sim_time')
+    namespace = LaunchConfiguration('namespace')
     output_cmd_vel_topic = LaunchConfiguration('output_cmd_vel_topic')
     costmap_topic = LaunchConfiguration('costmap_topic')
-    common_parameters = [params_file, {'use_sim_time': use_sim_time}]
+    configured_params = RewrittenYaml(
+        source_file=params_file,
+        root_key=namespace,
+        param_rewrites={},
+        convert_types=True,
+    )
+    common_parameters = [
+        configured_params,
+        {'use_sim_time': use_sim_time},
+    ]
     lifecycle_nodes = [
         'controller_server',
         'smoother_server',
@@ -35,6 +46,7 @@ def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument('params_file', default_value=default_params),
         DeclareLaunchArgument('use_sim_time', default_value='false'),
+        DeclareLaunchArgument('namespace', default_value=''),
         DeclareLaunchArgument(
             'output_cmd_vel_topic', default_value='/cmd_vel'
         ),
@@ -45,6 +57,7 @@ def generate_launch_description():
             package='nav2_controller',
             executable='controller_server',
             name='controller_server',
+            namespace=namespace,
             output='screen',
             parameters=common_parameters,
             remappings=[
@@ -56,6 +69,7 @@ def generate_launch_description():
             package='nav2_smoother',
             executable='smoother_server',
             name='smoother_server',
+            namespace=namespace,
             output='screen',
             parameters=common_parameters,
         ),
@@ -63,6 +77,7 @@ def generate_launch_description():
             package='nav2_planner',
             executable='planner_server',
             name='planner_server',
+            namespace=namespace,
             output='screen',
             parameters=common_parameters,
             remappings=[('/terrain_map/costmap', costmap_topic)],
@@ -71,6 +86,7 @@ def generate_launch_description():
             package='nav2_behaviors',
             executable='behavior_server',
             name='behavior_server',
+            namespace=namespace,
             output='screen',
             parameters=common_parameters,
             remappings=[('cmd_vel', output_cmd_vel_topic)],
@@ -79,6 +95,7 @@ def generate_launch_description():
             package='nav2_bt_navigator',
             executable='bt_navigator',
             name='bt_navigator',
+            namespace=namespace,
             output='screen',
             parameters=common_parameters + [{
                 'default_nav_to_pose_bt_xml': to_pose_tree,
@@ -89,6 +106,7 @@ def generate_launch_description():
             package='nav2_waypoint_follower',
             executable='waypoint_follower',
             name='waypoint_follower',
+            namespace=namespace,
             output='screen',
             parameters=common_parameters,
         ),
@@ -96,6 +114,7 @@ def generate_launch_description():
             package='nav2_velocity_smoother',
             executable='velocity_smoother',
             name='velocity_smoother',
+            namespace=namespace,
             output='screen',
             parameters=common_parameters,
             remappings=[
@@ -107,6 +126,7 @@ def generate_launch_description():
             package='nav2_lifecycle_manager',
             executable='lifecycle_manager',
             name='lifecycle_manager_navigation',
+            namespace=namespace,
             output='screen',
             parameters=[{
                 'use_sim_time': use_sim_time,

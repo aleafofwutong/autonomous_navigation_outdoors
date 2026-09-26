@@ -1,0 +1,45 @@
+m1_terrain_runtime_monitor:
+  ros__parameters:
+    topics.terrain_state: /terrain/state
+    topics.lidar: /front_lidar
+    topics.output: /terrain/validated_state
+    frames.target: base_link
+
+    runtime.publish_rate_hz: 5.0
+    runtime.terminal_rate_hz: 1.0
+    runtime.periodic_summary_s: 10.0
+    runtime.pretty_terminal: false
+
+    # The terrain classifier publishes in CPU-bound batches while Nav2 is
+    # active. Keep the raw lidar watchdog strict, but tolerate the measured
+    # 1.69 s terrain-state gap at the robot's 0.16 m/s navigation limit.
+    freshness.terrain_timeout_s: 2.0
+    freshness.lidar_timeout_s: 0.5
+    lidar.min_rate_hz: 8.0
+    lidar.max_rate_hz: 12.0
+    lidar.rate_window_s: 5.0
+    terrain_stream.min_rate_hz: 5.0
+    terrain_stream.rate_window_s: 5.0
+
+    tf.success_rate_healthy: 0.99
+    tf.success_rate_minimum: 0.90
+    tf.consecutive_failure_limit: 5
+    tf.window_size: 50
+    tf.lookup_timeout_ms: 50
+
+    quality.min_finite_points: 10000
+    quality.min_roi_points: 3000
+    quality.min_profile_valid_bins: 8
+    quality.min_roughness_grid_cells: 20
+    validation.allow_flat: true
+    validation.allow_stair: true
+    validation.allow_cobblestone: false
+    validation.minimum_confidence: 0.0
+
+    flapping.enable: true
+    flapping.window_s: 2.0
+    flapping.transition_threshold: 4
+    logging.enable: true
+    logging.directory: ./logs
+    logging.log_raw_samples: false
+    record_on_anomaly: false

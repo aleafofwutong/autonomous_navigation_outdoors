@@ -88,6 +88,33 @@ Visualization Manager:
             Value: /gazebo/registered_points
           Use Fixed Frame: true
           Value: true
+        - Alpha: 0.45
+          Autocompute Intensity Bounds: true
+          Autocompute Value Bounds:
+            Max Value: 2
+            Min Value: -2
+            Value: true
+          Axis: Z
+          Channel Name: intensity
+          Class: rviz_default_plugins/PointCloud2
+          Color: 235; 70; 70
+          Color Transformer: FlatColor
+          Decay Time: 0
+          Enabled: false
+          Name: 00 Sensor Raw (Pre-registration)
+          Position Transformer: XYZ
+          Selectable: true
+          Size (Pixels): 2
+          Size (m): 0.02
+          Style: Points
+          Topic:
+            Depth: 2
+            Durability Policy: Volatile
+            History Policy: Keep Last
+            Reliability Policy: Best Effort
+            Value: /front_lidar
+          Use Fixed Frame: true
+          Value: true
         - Alpha: 0.55
           Autocompute Intensity Bounds: true
           Autocompute Value Bounds:
@@ -100,7 +127,7 @@ Visualization Manager:
           Color Transformer: AxisColor
           Decay Time: 0
           Enabled: false
-          Name: FAST-LIO Registered Raw
+          Name: 01 Timestamp Registered
           Position Transformer: XYZ
           Selectable: true
           Size (Pixels): 2
@@ -127,7 +154,7 @@ Visualization Manager:
           Color Transformer: FlatColor
           Decay Time: 0
           Enabled: false
-          Name: Geometry Filtered
+          Name: 02 Geometry Filtered
           Position Transformer: XYZ
           Selectable: true
           Size (Pixels): 2
@@ -150,11 +177,11 @@ Visualization Manager:
           Axis: Z
           Channel Name: intensity
           Class: rviz_default_plugins/PointCloud2
-          Color: 80; 230; 160
+          Color: 245; 205; 55
           Color Transformer: FlatColor
           Decay Time: 0
-          Enabled: true
-          Name: Voxel Downsampled
+          Enabled: false
+          Name: 03 Voxel Downsampled
           Position Transformer: XYZ
           Selectable: true
           Size (Pixels): 3
@@ -165,11 +192,38 @@ Visualization Manager:
             Durability Policy: Volatile
             History Policy: Keep Last
             Reliability Policy: Best Effort
-            Value: /terrain_map/downsampled_cloud
+            Value: /terrain_map/voxel_cloud
+          Use Fixed Frame: true
+          Value: true
+        - Alpha: 0.95
+          Autocompute Intensity Bounds: true
+          Autocompute Value Bounds:
+            Max Value: 2
+            Min Value: -2
+            Value: true
+          Axis: Z
+          Channel Name: intensity
+          Class: rviz_default_plugins/PointCloud2
+          Color: 80; 230; 160
+          Color Transformer: FlatColor
+          Decay Time: 0
+          Enabled: true
+          Name: 04 Adaptive-radius Denoised
+          Position Transformer: XYZ
+          Selectable: true
+          Size (Pixels): 3
+          Size (m): 0.035
+          Style: Points
+          Topic:
+            Depth: 2
+            Durability Policy: Volatile
+            History Policy: Keep Last
+            Reliability Policy: Best Effort
+            Value: /terrain_map/denoised_cloud
           Use Fixed Frame: true
           Value: true
       Enabled: true
-      Name: Input Point Clouds
+      Name: Point Cloud Processing Stages
     - Class: rviz_common/Group
       Displays:
         - Alpha: 0.9

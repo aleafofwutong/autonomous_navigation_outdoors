@@ -84,16 +84,24 @@ class TerrainMapper(Node):
         self.declare_parameter('max_step_height', 0.35)
         self.declare_parameter('max_roughness', 0.08)
         self.declare_parameter('overhang_min_span', 0.45)
+        self.declare_parameter('overhang_evidence_threshold', 4)
+        self.declare_parameter('overhang_hit_increment', 3)
+        self.declare_parameter('overhang_decay_per_cloud', 1)
+        self.declare_parameter('overhang_evidence_max', 60)
         self.declare_parameter('gradient_discontinuity', 0.15)
         self.declare_parameter('min_points_per_cell', 1)
         self.declare_parameter('publish_every_n_clouds', 1)
         self.declare_parameter('publish_grid_map_every_n_clouds', 1)
         self.declare_parameter('publish_grid_map', True)
         self.declare_parameter('grid_map_topic', '/terrain_map/grid_map')
+        self.declare_parameter('ribbon_mask_topic', '/terrain_map/ribbon_mask')
 
         self.map_frame = self.get_parameter('map_frame').value
         self.limits = self._limits_from_parameters()
         self.grid = self._new_grid()
+        self.red_boundary = np.zeros(
+            (self.grid.height, self.grid.width), dtype=bool
+        )
         self.robot_position = np.zeros(3, dtype=np.float32)
         self.body_to_map_rotation = np.eye(3, dtype=np.float32)
         self.sensor_position = self._sensor_offset()
@@ -121,6 +129,13 @@ class TerrainMapper(Node):
         self.filtered_pub = self.create_publisher(
             PointCloud2, '/terrain_map/filtered_cloud', cloud_publish_qos
         )
+        self.voxel_pub = self.create_publisher(
+            PointCloud2, '/terrain_map/voxel_cloud', cloud_publish_qos
+        )
+        self.denoised_pub = self.create_publisher(
+            PointCloud2, '/terrain_map/denoised_cloud', cloud_publish_qos
+        )
+        # Backward-compatible alias used by the web point-cloud snapshot.
         self.downsampled_pub = self.create_publisher(
             PointCloud2, '/terrain_map/downsampled_cloud', cloud_publish_qos
         )
@@ -132,7 +147,7 @@ class TerrainMapper(Node):
                 PointCloud2, f'/terrain_map/{name}', map_qos
             )
             for name in ('elevation', 'slope', 'roughness', 'step',
-                         'overhang', 'cliff')
+                         'overhang', 'cliff', 'red_boundary')
         }
         self.costmap_pub = self.create_publisher(
             OccupancyGrid, '/terrain_map/costmap', map_qos
@@ -155,7 +170,7 @@ class TerrainMapper(Node):
             name: self.create_publisher(
                 OccupancyGrid, f'/terrain_map/{name}_mask', map_qos
             )
-            for name in ('overhang', 'cliff')
+            for name in ('overhang', 'cliff', 'red_boundary')
         }
         self.create_subscription(
             PointCloud2,
@@ -170,6 +185,13 @@ class TerrainMapper(Node):
             self._odometry_callback,
             50,
             callback_group=self.pose_callback_group,
+        )
+        self.create_subscription(
+            OccupancyGrid,
+            self.get_parameter('ribbon_mask_topic').value,
+            self._ribbon_mask_callback,
+            map_qos,
+            callback_group=self.cloud_callback_group,
         )
         self.create_service(
             Trigger,
@@ -195,6 +217,9 @@ class TerrainMapper(Node):
 
     def _reset_map_callback(self, _request, response):
         self.grid = self._new_grid()
+        self.red_boundary = np.zeros(
+            (self.grid.height, self.grid.width), dtype=bool
+        )
         self.cloud_count = 0
         header = Header(
             stamp=self.get_clock().now().to_msg(),
@@ -205,6 +230,71 @@ class TerrainMapper(Node):
         response.message = 'terrain map reset; waiting for new lidar data'
         self.get_logger().info(response.message)
         return response
+
+    def _ribbon_mask_callback(self, message):
+        """Align the camera/lidar ribbon mask with the persistent 2.5D map."""
+        expected = int(message.info.width) * int(message.info.height)
+        if expected <= 0 or len(message.data) != expected:
+            self.get_logger().warning('Ignoring malformed ribbon mask')
+            return
+        if (
+            message.header.frame_id
+            and message.header.frame_id != self.map_frame
+        ):
+            self.get_logger().warning(
+                'Ignoring ribbon mask in frame %s (expected %s)' % (
+                    message.header.frame_id, self.map_frame,
+                )
+            )
+            return
+        source = np.asarray(message.data, dtype=np.int16).reshape(
+            int(message.info.height), int(message.info.width)
+        ) > 0
+        aligned = np.zeros_like(self.red_boundary)
+        same_geometry = (
+            int(message.info.width) == self.grid.width
+            and int(message.info.height) == self.grid.height
+            and math.isclose(
+                float(message.info.resolution), self.grid.resolution,
+                rel_tol=0.0, abs_tol=1e-6,
+            )
+            and math.isclose(
+                float(message.info.origin.position.x), self.grid.origin_x,
+                rel_tol=0.0, abs_tol=1e-6,
+            )
+            and math.isclose(
+                float(message.info.origin.position.y), self.grid.origin_y,
+                rel_tol=0.0, abs_tol=1e-6,
+            )
+        )
+        if same_geometry:
+            aligned[:] = source
+        else:
+            rows, columns = np.nonzero(source)
+            if rows.size:
+                source_resolution = float(message.info.resolution)
+                world_x = (
+                    float(message.info.origin.position.x)
+                    + (columns + 0.5) * source_resolution
+                )
+                world_y = (
+                    float(message.info.origin.position.y)
+                    + (rows + 0.5) * source_resolution
+                )
+                target_columns = np.floor(
+                    (world_x - self.grid.origin_x) / self.grid.resolution
+                ).astype(np.int32)
+                target_rows = np.floor(
+                    (world_y - self.grid.origin_y) / self.grid.resolution
+                ).astype(np.int32)
+                valid = (
+                    (target_columns >= 0)
+                    & (target_columns < self.grid.width)
+                    & (target_rows >= 0)
+                    & (target_rows < self.grid.height)
+                )
+                aligned[target_rows[valid], target_columns[valid]] = True
+        self.red_boundary = aligned
 
     def _limits_from_parameters(self):
         return TerrainLimits(
@@ -219,6 +309,20 @@ class TerrainMapper(Node):
             ),
             overhang_min_span=float(
                 self.get_parameter('overhang_min_span').value
+            ),
+            overhang_evidence_threshold=int(
+                self.get_parameter(
+                    'overhang_evidence_threshold'
+                ).value
+            ),
+            overhang_hit_increment=int(
+                self.get_parameter('overhang_hit_increment').value
+            ),
+            overhang_decay_per_cloud=int(
+                self.get_parameter('overhang_decay_per_cloud').value
+            ),
+            overhang_evidence_max=int(
+                self.get_parameter('overhang_evidence_max').value
             ),
             gradient_discontinuity=float(
                 self.get_parameter('gradient_discontinuity').value
@@ -246,12 +350,30 @@ class TerrainMapper(Node):
             candidate.max_step_height,
             candidate.max_roughness,
             candidate.overhang_min_span,
+            candidate.overhang_evidence_threshold,
+            candidate.overhang_hit_increment,
+            candidate.overhang_decay_per_cloud,
+            candidate.overhang_evidence_max,
             candidate.gradient_discontinuity,
             candidate.min_points_per_cell,
         )
         if any(value <= 0 for value in positive):
             return SetParametersResult(
                 successful=False, reason='terrain limits must be positive'
+            )
+        if (
+            candidate.overhang_evidence_threshold
+            > candidate.overhang_evidence_max
+            or candidate.overhang_hit_increment
+            > candidate.overhang_evidence_max
+            or candidate.overhang_evidence_max > 255
+        ):
+            return SetParametersResult(
+                successful=False,
+                reason=(
+                    'overhang evidence threshold and hit must not exceed max; '
+                    'max must not exceed 255'
+                ),
             )
         self.limits = candidate
         self.grid.limits = candidate
@@ -353,6 +475,7 @@ class TerrainMapper(Node):
             filtered,
             float(self.get_parameter('voxel_leaf_size').value),
         )
+        self.voxel_pub.publish(make_xyzi_cloud(header, sampled))
         denoised = adaptive_radius_outlier_filter(
             sampled,
             sensor_position,
@@ -360,7 +483,9 @@ class TerrainMapper(Node):
             float(self.get_parameter('outlier_base_radius').value),
             float(self.get_parameter('outlier_range_ratio').value),
         )
-        self.downsampled_pub.publish(make_xyzi_cloud(header, denoised))
+        denoised_message = make_xyzi_cloud(header, denoised)
+        self.denoised_pub.publish(denoised_message)
+        self.downsampled_pub.publish(denoised_message)
         touched = 0
         if denoised.size:
             touched = self.grid.update(denoised, recompute=False)
@@ -392,6 +517,9 @@ class TerrainMapper(Node):
     def _publish_map(self, header):
         x, y = self.grid.cell_centers()
         known = self.grid.known & np.isfinite(self.grid.elevation)
+        red_boundary = self.red_boundary.copy()
+        fused_cost = self.grid.cost.copy()
+        fused_cost[red_boundary] = LETHAL_COST
         xyz = np.column_stack((
             x[known], y[known], self.grid.elevation[known]
         ))
@@ -407,8 +535,11 @@ class TerrainMapper(Node):
             self.layer_publishers[name].publish(
                 make_xyzi_cloud(header, layer_xyz, values[valid])
             )
-        for name in ('overhang', 'cliff'):
-            mask = getattr(self.grid, name)
+        for name in ('overhang', 'cliff', 'red_boundary'):
+            mask = (
+                red_boundary if name == 'red_boundary'
+                else getattr(self.grid, name)
+            )
             valid = mask & np.isfinite(self.grid.elevation)
             layer_xyz = np.column_stack((
                 x[valid], y[valid], self.grid.elevation[valid] + 0.05
@@ -424,7 +555,7 @@ class TerrainMapper(Node):
                     header, np.where(mask, 100, np.where(known, 0, -1))
                 )
             )
-        obstacle = (self.grid.cost == LETHAL_COST) & known
+        obstacle = (fused_cost == LETHAL_COST) & known
         obstacle_xyz = np.column_stack((
             x[obstacle], y[obstacle], self.grid.elevation[obstacle] + 0.08
         ))
@@ -434,7 +565,7 @@ class TerrainMapper(Node):
                 np.full(np.count_nonzero(obstacle), 100.0),
             )
         )
-        self.costmap_pub.publish(self._occupancy_grid(header, self.grid.cost))
+        self.costmap_pub.publish(self._occupancy_grid(header, fused_cost))
         grid_map_every = max(
             1,
             int(
@@ -471,6 +602,7 @@ class TerrainMapper(Node):
             'step',
             'overhang',
             'cliff',
+            'red_boundary',
             'traversability',
         )
         message.layers = list(layer_names)
@@ -489,6 +621,10 @@ class TerrainMapper(Node):
                 values[valid] = (
                     self.grid.cost[valid].astype(np.float32) / 100.0
                 )
+                values[self.red_boundary] = 1.0
+            elif name == 'red_boundary':
+                values[known] = 0.0
+                values[self.red_boundary] = 1.0
             elif name in ('overhang', 'cliff'):
                 valid = known
                 values[valid] = getattr(

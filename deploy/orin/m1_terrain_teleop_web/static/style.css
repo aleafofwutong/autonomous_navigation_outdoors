@@ -33,14 +33,11 @@ header {
 .eyebrow { font-size: 11px; color: var(--cyan); }
 h1 { margin: 4px 0 3px; font-size: 24px; line-height: 1.2; }
 .subtitle { color: var(--muted); font-size: 13px; }
-.mode-badge {
-  padding: 6px 9px;
-  border: 1px solid var(--line);
-  border-radius: 4px;
-  color: var(--muted);
-  font: 600 11px ui-monospace, monospace;
-  white-space: nowrap;
-}
+.target-switch { display: flex; flex: none; border: 1px solid var(--line); border-radius: 5px; overflow: hidden; }
+.target-switch a { padding: 9px 17px; color: var(--muted); font-size: 13px; text-decoration: none; }
+.target-switch a + a { border-left: 1px solid var(--line); }
+.target-switch a:hover { color: var(--text); background: var(--surface-2); }
+.target-switch a.active { color: #fff; background: #176b51; }
 
 .statusbar {
   display: grid;
@@ -90,6 +87,18 @@ main {
   border-radius: 6px;
 }
 .safety-panel { grid-column: 1 / -1; }
+.cloud-section { grid-column: 1 / -1; min-width: 0; padding-top: 10px; }
+.cloud-actions { display: flex; gap: 8px; }
+.cloud-actions select, .cloud-actions button {
+  background: var(--surface); color: var(--text); border: 1px solid var(--line);
+  border-radius: 4px; padding: 8px 10px; font-size: 12px;
+}
+.cloud-actions button { cursor: pointer; border-color: var(--cyan); }
+.cloud-actions button:disabled { opacity: .5; cursor: not-allowed; }
+.cloud-viewport { height: clamp(280px, 40vw, 460px); position: relative; overflow: hidden; background: #10171d; }
+.cloud-viewport canvas { display: block; width: 100%; height: 100%; touch-action: none; }
+#cloud-empty { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); color: var(--muted); font-size: 13px; }
+.cloud-meta { min-height: 26px; padding: 7px 0; color: var(--muted); font: 12px ui-monospace, monospace; }
 .section-heading {
   display: flex;
   align-items: center;
@@ -225,12 +234,14 @@ footer {
   .statusbar { grid-template-columns: repeat(4, minmax(92px, 1fr)); }
 }
 @media (max-width: 760px) {
-  header { align-items: flex-start; padding: 18px 16px 10px; }
+  header { align-items: flex-start; padding: 18px 16px 10px; flex-wrap: wrap; }
   h1 { font-size: 21px; }
   .statusbar { grid-template-columns: repeat(2, minmax(0, 1fr)); margin: 12px 16px 0; }
   .notice { margin: 9px 16px 0; }
   main { grid-template-columns: 1fr; padding: 12px 16px 20px; }
   .safety-panel { grid-column: auto; }
+  .cloud-section { grid-column: auto; }
+  .cloud-actions { flex-wrap: wrap; justify-content: flex-end; }
   .metrics, .safety-metrics { grid-template-columns: 1fr; }
   .navigation-controls { grid-template-columns: 1fr; }
   .safety-layout { grid-template-columns: 1fr; }

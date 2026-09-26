@@ -46,6 +46,9 @@ def generate_launch_description():
     start_nav2 = LaunchConfiguration('start_nav2')
     start_rviz = LaunchConfiguration('rviz')
     exploration = LaunchConfiguration('exploration')
+    explorer_enabled = ParameterValue(
+        LaunchConfiguration('explorer_enabled'), value_type=bool
+    )
     publish_robot_state = LaunchConfiguration('publish_robot_state')
     publish_grid_map = ParameterValue(
         LaunchConfiguration('publish_grid_map'), value_type=bool
@@ -64,6 +67,7 @@ def generate_launch_description():
         DeclareLaunchArgument('start_nav2', default_value='true'),
         DeclareLaunchArgument('rviz', default_value='true'),
         DeclareLaunchArgument('exploration', default_value='false'),
+        DeclareLaunchArgument('explorer_enabled', default_value='true'),
         DeclareLaunchArgument('publish_robot_state', default_value='true'),
         DeclareLaunchArgument('publish_grid_map', default_value='true'),
         DeclareLaunchArgument(
@@ -148,7 +152,7 @@ def generate_launch_description():
             condition=IfCondition(exploration),
             parameters=[
                 LaunchConfiguration('explorer_params'),
-                {'use_sim_time': use_sim_time},
+                {'use_sim_time': use_sim_time, 'enabled': explorer_enabled},
             ],
         ),
         IncludeLaunchDescription(

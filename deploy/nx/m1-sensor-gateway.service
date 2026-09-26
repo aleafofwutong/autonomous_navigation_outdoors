@@ -1,0 +1,19 @@
+[Unit]
+Description=M1 C++ lidar timestamp and remote sensor gateway
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=robot
+WorkingDirectory=/home/robot/m1_sensor_gateway_ws
+ExecStartPre=/bin/sleep 5
+ExecStart=/home/robot/m1_sensor_gateway_ws/deploy/start_m1_sensor_gateway.sh
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=10
+KillMode=control-group
+LimitMEMLOCK=1G
+
+[Install]
+WantedBy=multi-user.target

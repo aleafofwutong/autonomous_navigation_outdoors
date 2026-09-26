@@ -39,9 +39,13 @@ setup(
             'gazebo_terrain_sensor = fastlio_terrain_navigation.gazebo_terrain_sensor:main',
             'gazebo_motion_bridge = fastlio_terrain_navigation.gazebo_motion_bridge:main',
             'bag_lidar_bridge = fastlio_terrain_navigation.bag_lidar_bridge:main',
+            'compressed_image_relay = fastlio_terrain_navigation.compressed_image_relay:main',
             'red_boundary_follower = fastlio_terrain_navigation.red_boundary_follower:main',
+            'ribbon_metric_ranger = fastlio_terrain_navigation.ribbon_metric_ranger:main',
             'ribbon_costmap_fuser = fastlio_terrain_navigation.ribbon_costmap_fuser:main',
             'navigation_command_gate = fastlio_terrain_navigation.navigation_command_gate:main',
+            'simulation_command_gate = fastlio_terrain_navigation.simulation_command_gate:main',
+            'probe_mapping_state_machine = fastlio_terrain_navigation.probe_mapping_state_machine:main',
         ],
     },
 )

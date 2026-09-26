@@ -297,10 +297,14 @@ def test_bootstrap_scan_rotates_in_place_when_no_safe_frontier_exists():
     explorer.robot_y = 0.0
     explorer.robot_yaw = 0.25
     explorer.bootstrap_scan_attempts = 0
-    explorer.action_client = SimpleNamespace(server_is_ready=lambda: True)
+    explorer.frontier_goal_attempted = False
+    explorer.spin_action_client = SimpleNamespace(
+        server_is_ready=lambda: True
+    )
     values = {
         'bootstrap_scan_enabled': True,
         'bootstrap_scan_max_turns': 4,
+        'bootstrap_scan_max_known_cells': 5000,
         'bootstrap_scan_yaw_step_rad': math.pi / 2.0,
         'max_cost': 70,
     }
@@ -308,25 +312,128 @@ def test_bootstrap_scan_rotates_in_place_when_no_safe_frontier_exists():
         value=values[name]
     )
     sent = []
-    explorer._send_goal = lambda *args, **kwargs: sent.append(
-        (args, kwargs)
-    )
+    explorer._send_spin_goal = sent.append
     explorer._publish_status = lambda _status: None
 
     assert explorer._try_bootstrap_scan()
     assert explorer.bootstrap_scan_attempts == 1
-    args, kwargs = sent[0]
-    assert args == (0.0, 0.0, None)
-    assert kwargs['goal_kind'] == 'bootstrap_scan'
-    assert math.isclose(kwargs['yaw_override'], 0.25 + math.pi / 2.0)
+    assert len(sent) == 1
+    assert math.isclose(sent[0], math.pi / 2.0)
+
+
+def test_bootstrap_scan_waits_for_dedicated_spin_server():
+    explorer = TerrainExplorer.__new__(TerrainExplorer)
+    explorer.grid = make_grid([[0] * 11 for _ in range(11)])
+    explorer.robot_x = 0.0
+    explorer.robot_y = 0.0
+    explorer.bootstrap_scan_attempts = 0
+    explorer.frontier_goal_attempted = False
+    explorer.spin_action_client = SimpleNamespace(
+        server_is_ready=lambda: False
+    )
+    values = {
+        'bootstrap_scan_enabled': True,
+        'bootstrap_scan_max_turns': 4,
+        'bootstrap_scan_max_known_cells': 5000,
+        'max_cost': 70,
+    }
+    explorer.get_parameter = lambda name: SimpleNamespace(
+        value=values[name]
+    )
+    statuses = []
+    explorer._publish_status = statuses.append
+
+    assert explorer._try_bootstrap_scan()
+    assert explorer.bootstrap_scan_attempts == 0
+    assert statuses == ['waiting_for_nav2_spin_action_server']
+
+
+def test_bootstrap_scan_sends_relative_spin_with_server_allowance():
+    class PendingGoal:
+        def __init__(self):
+            self.callbacks = []
+
+        def add_done_callback(self, callback):
+            self.callbacks.append(callback)
+
+    class SpinClient:
+        def __init__(self):
+            self.goal = None
+            self.feedback_callback = None
+            self.pending = PendingGoal()
+
+        def send_goal_async(self, goal, feedback_callback):
+            self.goal = goal
+            self.feedback_callback = feedback_callback
+            return self.pending
+
+    explorer = TerrainExplorer.__new__(TerrainExplorer)
+    explorer.grid = make_grid([[0] * 11 for _ in range(11)])
+    explorer.robot_x = 0.1
+    explorer.robot_y = -0.2
+    explorer.bootstrap_scan_attempts = 1
+    explorer.goal_request_future = None
+    explorer.spin_action_client = SpinClient()
+    values = {
+        'bootstrap_scan_time_allowance_s': 25.25,
+        'bootstrap_scan_max_turns': 4,
+    }
+    explorer.get_parameter = lambda name: SimpleNamespace(
+        value=values[name]
+    )
+    statuses = []
+    explorer._publish_status = statuses.append
+
+    explorer._send_spin_goal(math.pi / 2.0)
+
+    goal = explorer.spin_action_client.goal
+    assert math.isclose(goal.target_yaw, math.pi / 2.0)
+    assert goal.time_allowance.sec == 25
+    assert goal.time_allowance.nanosec == 250_000_000
+    assert explorer.goal_target == (0.1, -0.2)
+    assert explorer.goal_kind == 'bootstrap_scan'
+    assert explorer.goal_request_future is explorer.spin_action_client.pending
+    assert explorer.spin_action_client.pending.callbacks == [
+        explorer._goal_response_callback
+    ]
+    assert statuses == ['bootstrap scan turn 1/4 by 1.57 rad']
 
 
 def test_bootstrap_scan_stops_after_bounded_number_of_turns():
     explorer = TerrainExplorer.__new__(TerrainExplorer)
     explorer.bootstrap_scan_attempts = 4
+    explorer.frontier_goal_attempted = False
     values = {
         'bootstrap_scan_enabled': True,
         'bootstrap_scan_max_turns': 4,
+    }
+    explorer.get_parameter = lambda name: SimpleNamespace(
+        value=values[name]
+    )
+
+    assert not explorer._try_bootstrap_scan()
+
+
+def test_bootstrap_scan_is_not_repeated_after_frontier_navigation():
+    explorer = TerrainExplorer.__new__(TerrainExplorer)
+    explorer.bootstrap_scan_attempts = 0
+    explorer.frontier_goal_attempted = True
+    explorer.get_parameter = lambda name: SimpleNamespace(
+        value={'bootstrap_scan_enabled': True}[name]
+    )
+
+    assert not explorer._try_bootstrap_scan()
+
+
+def test_bootstrap_scan_is_skipped_for_mature_map():
+    explorer = TerrainExplorer.__new__(TerrainExplorer)
+    explorer.grid = make_grid([[0] * 80 for _ in range(80)])
+    explorer.bootstrap_scan_attempts = 0
+    explorer.frontier_goal_attempted = False
+    values = {
+        'bootstrap_scan_enabled': True,
+        'bootstrap_scan_max_turns': 4,
+        'bootstrap_scan_max_known_cells': 5000,
     }
     explorer.get_parameter = lambda name: SimpleNamespace(
         value=values[name]
@@ -343,7 +450,7 @@ def test_bootstrap_scan_is_not_canceled_by_frontier_clearance_check():
     explorer.goal_started = 0.0
     explorer.goal_unsafe_cycles = 0
     explorer.get_parameter = lambda name: SimpleNamespace(
-        value={'bootstrap_scan_timeout_s': 20.0}[name]
+        value={'bootstrap_scan_timeout_s': 30.0}[name]
     )
     canceled = []
     explorer._cancel_active_goal = canceled.append
@@ -401,6 +508,7 @@ def test_failed_frontier_waits_for_cooldown_without_counting_completion():
     ])
     explorer.failed_goals = [(0.0, 0.0, 10.0)]
     explorer.no_candidate_cycles = 1
+    explorer.no_candidate_known_cells = None
     explorer.get_parameter = lambda name: SimpleNamespace(
         value=values[name]
     )
@@ -413,6 +521,7 @@ def test_failed_frontier_waits_for_cooldown_without_counting_completion():
     explorer._handle_no_candidates('failed', now=20.0)
 
     assert explorer.no_candidate_cycles == 0
+    assert explorer.no_candidate_known_cells == 8
     assert completed == []
     assert statuses == [
         'reachable frontier cooling down after failure (35 s)'
@@ -439,6 +548,7 @@ def test_only_visited_frontiers_contribute_to_completion_confirmation():
     values = {
         'minimum_known_cells': 4,
         'completion_confirmations': 2,
+        'completion_map_stability_cells': 2,
     }
     explorer.grid = make_grid([
         [0, 0, 0],
@@ -446,6 +556,7 @@ def test_only_visited_frontiers_contribute_to_completion_confirmation():
         [0, 0, 0],
     ])
     explorer.no_candidate_cycles = 0
+    explorer.no_candidate_known_cells = None
     explorer.get_parameter = lambda name: SimpleNamespace(
         value=values[name]
     )
@@ -457,9 +568,41 @@ def test_only_visited_frontiers_contribute_to_completion_confirmation():
 
     explorer._handle_no_candidates('visited', now=20.0)
     explorer._handle_no_candidates('visited', now=21.0)
+    explorer._handle_no_candidates('visited', now=22.0)
 
     assert explorer.no_candidate_cycles == 2
     assert explorer.completion_known_cells == 8
     assert completed == [True]
     assert statuses[-2] == 'no unvisited reachable frontier (2/2)'
     assert statuses[-1] == 'exploration complete: 8 terrain cells observed'
+
+
+def test_map_growth_resets_completion_confirmation():
+    explorer = TerrainExplorer.__new__(TerrainExplorer)
+    values = {
+        'minimum_known_cells': 4,
+        'completion_confirmations': 2,
+        'completion_map_stability_cells': 2,
+    }
+    explorer.grid = make_grid([
+        [0, 0, 0],
+        [0, 0, -1],
+        [0, 0, 0],
+    ])
+    explorer.no_candidate_cycles = 1
+    explorer.no_candidate_known_cells = 5
+    explorer.get_parameter = lambda name: SimpleNamespace(
+        value=values[name]
+    )
+    explorer._try_bootstrap_scan = lambda: False
+    statuses = []
+    explorer._publish_status = statuses.append
+    explorer._set_complete = lambda _complete: None
+
+    explorer._handle_no_candidates('none', now=20.0)
+
+    assert explorer.no_candidate_cycles == 0
+    assert explorer.no_candidate_known_cells == 8
+    assert statuses == [
+        'terrain map still updating (+3 cells); replanning'
+    ]

@@ -58,7 +58,11 @@ terrain_strategy_switcher:
       # RK3588 v0.3.3). SAFETY is excluded until its trigger is identified.
       allowed_machine_status: ["REMOTE"]
       block_on_fault_levels: ["FatalError", "Error"]
-      auto_stand_from_nonwalking: false
+      # Navigation start is an explicit operator authorization. Permit the
+      # guarded supervisor to transition CRAWL_WALK/other non-walking startup
+      # postures to WALK only after the SDK, estop, fault, terrain, and zero-
+      # speed gates above have all passed.
+      auto_stand_from_nonwalking: true
 
     experimental:
       allow_unvalidated_primitives: false

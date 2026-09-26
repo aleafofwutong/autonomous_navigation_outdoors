@@ -1,0 +1,47 @@
+ribbon_metric_ranger:
+  ros__parameters:
+    mode: depth
+    primary_image_topic: /front_camera/image
+    primary_camera_info_topic: /front_camera/camera_info
+    depth_image_topic: /camera/depth/image_raw
+    depth_camera_info_topic: /camera/depth/camera_info
+    output_cloud_topic: /red_boundary/ranged_boundary_cloud
+    valid_topic: /red_boundary/range_valid
+    status_topic: /red_boundary/range_status
+    debug_image_topic: /red_boundary/range_debug_image
+    base_frame: base_footprint
+
+    # Depth-to-head and head-to-base transforms must be calibrated. The 5 cm
+    # vertical displacement below is only an initial measurement.
+    extrinsics_verified: false
+    use_tf_extrinsics: true
+    auxiliary_to_primary_translation_xyz: [0.0, -0.05, 0.0]
+    auxiliary_to_primary_quaternion_xyzw: [0.0, 0.0, 0.0, 1.0]
+    primary_to_base_translation_xyz: [0.30, 0.0, 0.65]
+    primary_to_base_quaternion_xyzw: [0.5, -0.5, 0.5, -0.5]
+
+    processing_width: 960
+    maximum_sync_offset_s: 0.08
+    auxiliary_timeout_s: 0.35
+    sample_spacing_px: 12.0
+    minimum_range_m: 0.30
+    maximum_range_m: 10.0
+    minimum_points_per_track: 4
+    minimum_match_fraction: 0.25
+    minimum_range_confidence: 0.25
+    depth_scale: 0.001
+    depth_sampling_stride: 1
+    depth_association_radius_px: 4
+    maximum_local_depth_spread_m: 0.30
+    filter_ribbon_height: true
+    expected_ribbon_height_m: 0.80
+    ribbon_height_tolerance_m: 0.40
+
+    hue_low_max: 12
+    hue_high_min: 165
+    saturation_min: 100
+    value_min: 70
+    morphology_kernel: 5
+    component_min_area_fraction: 0.0008
+    component_min_span_fraction: 0.12
+    component_min_aspect_ratio: 7.0

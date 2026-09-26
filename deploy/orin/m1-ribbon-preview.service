@@ -1,0 +1,19 @@
+[Unit]
+Description=M1 fail-closed red-ribbon recognition and path preview
+After=m1-autonomy-stack.service
+Wants=m1-autonomy-stack.service
+
+[Service]
+Type=simple
+User=nvidia
+WorkingDirectory=/home/nvidia/m1_terrain_calibration_ws
+ExecStartPre=/bin/sleep 5
+ExecStart=/home/nvidia/m1_terrain_calibration_ws/deploy/orin/start_m1_ribbon_preview.sh
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=15
+KillMode=control-group
+LimitMEMLOCK=4G
+
+[Install]
+WantedBy=multi-user.target

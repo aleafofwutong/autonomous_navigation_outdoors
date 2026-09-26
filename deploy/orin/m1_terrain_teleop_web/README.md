@@ -8,6 +8,36 @@ The browser displays:
 - 2.5D terrain-map dimensions, coverage and lethal-cell count;
 - autonomous frontier-exploration state and completion;
 - software and hardware emergency-stop state.
+- a target switch and a manual, bounded 3D point-cloud snapshot (raw or filtered).
+
+## Local Gazebo dashboard
+
+With Gazebo Classic and ROS 2 Humble installed, from the repository root:
+
+```bash
+source /opt/ros/humble/setup.bash
+source scripts/setup_grid_map_overlay.bash
+colcon build --symlink-install --packages-select \
+  fastlio_terrain_navigation m1_terrain_strategy_switcher m1_terrain_teleop_web
+source install/setup.bash
+ros2 launch m1_terrain_teleop_web gazebo_web_exploration.launch.py \
+  python_executable:=/path/to/python-with-fastapi-uvicorn-websockets \
+  gui:=false rviz:=false
+```
+
+Open `http://127.0.0.1:8082/`. The launch forces `ROS_DOMAIN_ID=92`,
+`ROS_LOCALHOST_ONLY=1` and Fast DDS for its child processes; the robot stack
+uses a separate ROS domain and stays untouched. The simulation page binds only
+to loopback and starts with exploration disabled and the SI velocity gate off.
+Click **开始自主探索** to enable the explorer then the Gazebo command gate.
+Click **停止导航 / 手动建图** to close the gate, cancel goals, then disable the
+explorer. Estop latches the simulation gate until the simulation is restarted.
+The real-robot link navigates to the configured Orin page; switching targets
+never forwards commands across the two servers.
+
+Click **获取单帧** to request one registered raw or filtered/downsampled
+`PointCloud2` frame. The browser receives no point cloud while idle and each
+response contains at most 6,000 XYZ points. A stale cloud fails with HTTP 503.
 
 It also provides guarded controls for autonomous frontier navigation and
 operator-supplied point-to-point Nav2 goals. It does not expose manual
