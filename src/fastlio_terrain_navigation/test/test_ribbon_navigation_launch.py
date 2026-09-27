@@ -21,6 +21,14 @@ def test_combined_launch_is_fail_closed_and_routes_nav2_through_guard():
     assert "'obstacle_standoff_distance', default_value='2.0'" in source
     assert "'lidar_obstacle_min_z', default_value='0.12'" in source
     assert "'ribbon_pose_time_error_s', default_value='0.10'" in source
+    assert "'nav2_vision_steering_weight', default_value='0.70'" in source
+    assert "'terrain_timeout_s', default_value='1.0'" in source
+    assert "'allow_camera_lidar_unknown_progress'" in source
+    assert "'unknown_progress_speed', default_value='0.10'" in source
+    assert "'metric_history_duration_s', default_value='20.0'" in source
+    assert "'lidar_timeout_s', default_value='0.50'" in source
+    assert "'semantic_straight_line_only', default_value='true'" in source
+    assert "'perception_valid_topic': '/red_boundary/boundary_valid'" in source
     assert "DeclareLaunchArgument('explorer_enabled'" in source
     assert "'explorer_enabled': LaunchConfiguration('explorer_enabled')" in source
     assert "'mapper_params': LaunchConfiguration('mapper_params')" in source
@@ -41,6 +49,14 @@ def test_gazebo_course_combines_camera_lidar_mapping_and_guarded_exploration():
     assert "'ribbon_clear_on_invalid': 'false'" in source
     assert "'ribbon_pose_time_error_s': '0.50'" in source
     assert "'lidar_obstacle_min_z': '0.25'" in source
+    assert "'nav2_vision_steering_weight': '0.85'" in source
+    assert "'terrain_timeout_s': '2.0'" in source
+    assert "'allow_camera_lidar_unknown_progress': 'true'" in source
+    assert "'unknown_progress_speed': '0.12'" in source
+    assert "'metric_history_duration_s': '120.0'" in source
+    assert "'lidar_timeout_s': '1.5'" in source
+    assert "'lidar_outlier_min_neighbors': '5'" in source
+    assert "'semantic_straight_line_only': 'false'" in source
     assert "'/navigation/sim/dry_run/cmd_vel'" in source
 
 

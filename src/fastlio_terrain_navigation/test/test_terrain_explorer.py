@@ -10,6 +10,7 @@ from fastlio_terrain_navigation.terrain_explorer import (
     exclude_frontier_candidates,
     known_cell_count,
     point_is_traversable,
+    safe_continuation_goal,
     safe_frontier_candidates,
 )
 
@@ -143,6 +144,37 @@ def test_frontier_rounding_cannot_conflict_with_path_erosion():
         assert distance_to_unknown == 7
 
 
+def test_course_clearance_keeps_discretized_curve_reachable():
+    values = [[100] * 100 for _ in range(100)]
+    # A two-metre physical course can have about 1.3 m of observed free width
+    # after ribbon inflation and edge uncertainty. Draw a bent centerline with
+    # the same cell-level inside-corner constriction seen in the Gazebo map.
+    centerline = [(45, column) for column in range(15, 50)]
+    centerline.extend((row, 50) for row in range(45, 85))
+    for center_row, center_column in centerline:
+        for row in range(center_row - 6, center_row + 7):
+            for column in range(center_column - 6, center_column + 7):
+                values[row][column] = 0
+    # Unknown cells beyond the explored outgoing end create the next frontier.
+    for row in range(79, 100):
+        for column in range(44, 57):
+            values[row][column] = -1
+    grid = make_grid(values)
+    robot_x, robot_y = _map_point(grid, 45, 18)
+
+    candidates = safe_frontier_candidates(
+        grid,
+        robot_x=robot_x,
+        robot_y=robot_y,
+        clearance_m=0.60,
+        obstacle_clearance_m=0.55,
+        path_clearance_m=0.45,
+    )
+
+    assert candidates
+    assert any(row >= 72 for _score, _distance, row, _column in candidates)
+
+
 def test_frontier_exclusion_prevents_immediate_retry():
     values = [[-1] * 15 for _ in range(15)]
     for row in range(3, 12):
@@ -207,6 +239,58 @@ def test_obstacle_clearance_and_active_goal_recheck():
         grid, obstacle_x, obstacle_y, max_cost=70,
         obstacle_clearance_m=0.2,
     )
+
+
+def test_safe_continuation_goal_stays_on_observed_clear_segment():
+    values = [[-1] * 31 for _ in range(21)]
+    for row in range(6, 15):
+        for column in range(3, 25):
+            values[row][column] = 0
+    grid = make_grid(values)
+    robot_x, robot_y = _map_point(grid, 10, 10)
+
+    goal = safe_continuation_goal(
+        grid,
+        robot_x,
+        robot_y,
+        robot_yaw=0.0,
+        maximum_distance_m=1.4,
+        minimum_distance_m=0.6,
+        maximum_angle_rad=math.pi / 4.0,
+        angle_step_rad=math.pi / 12.0,
+        max_cost=70,
+        clearance_m=0.2,
+    )
+
+    assert goal is not None
+    assert math.isclose(goal[0] - robot_x, 1.4, abs_tol=1e-6)
+    assert math.isclose(goal[1], robot_y, abs_tol=1e-6)
+
+
+def test_safe_continuation_goal_rejects_blocked_segment():
+    values = [[-1] * 21 for _ in range(21)]
+    for row in range(8, 13):
+        for column in range(4, 17):
+            values[row][column] = 0
+    for row in range(8, 13):
+        values[row][12] = 100
+    grid = make_grid(values)
+    robot_x, robot_y = _map_point(grid, 10, 8)
+
+    goal = safe_continuation_goal(
+        grid,
+        robot_x,
+        robot_y,
+        robot_yaw=0.0,
+        maximum_distance_m=1.0,
+        minimum_distance_m=0.8,
+        maximum_angle_rad=0.0,
+        angle_step_rad=math.pi / 12.0,
+        max_cost=70,
+        clearance_m=0.1,
+    )
+
+    assert goal is None
 
 
 def test_known_cell_count_includes_obstacles_but_not_unknown():
@@ -288,6 +372,57 @@ def test_backtrack_penalty_keeps_edge_following_direction():
     _score, _distance, row, column = candidates[0]
     x, _y = _map_point(grid, row, column)
     assert x >= robot_x
+
+
+def test_maximum_heading_error_rejects_rear_only_frontier():
+    values = [[100] * 21 for _ in range(21)]
+    for row in range(3, 18):
+        for column in range(0, 5):
+            values[row][column] = -1
+        for column in range(5, 19):
+            values[row][column] = 0
+    grid = make_grid(values)
+    robot_x, robot_y = _map_point(grid, 10, 15)
+
+    candidates = safe_frontier_candidates(
+        grid,
+        robot_x=robot_x,
+        robot_y=robot_y,
+        clearance_m=0.2,
+        obstacle_clearance_m=0.0,
+        robot_yaw=0.0,
+        maximum_frontier_heading_error_rad=2.094,
+    )
+
+    assert candidates == []
+
+
+def test_maximum_heading_error_allows_right_angle_frontier():
+    values = [[100] * 21 for _ in range(21)]
+    for row in range(3, 15):
+        for column in range(3, 18):
+            values[row][column] = 0
+    for row in range(15, 21):
+        for column in range(3, 18):
+            values[row][column] = -1
+    grid = make_grid(values)
+    robot_x, robot_y = _map_point(grid, 7, 10)
+
+    candidates = safe_frontier_candidates(
+        grid,
+        robot_x=robot_x,
+        robot_y=robot_y,
+        clearance_m=0.2,
+        obstacle_clearance_m=0.0,
+        robot_yaw=0.0,
+        maximum_frontier_heading_error_rad=2.094,
+    )
+
+    assert candidates
+    assert all(
+        _map_point(grid, row, column)[1] > robot_y
+        for _score, _distance, row, column in candidates
+    )
 
 
 def test_driven_route_is_sampled_once_per_spacing_interval():
@@ -619,6 +754,7 @@ def test_failed_frontier_waits_for_cooldown_without_counting_completion():
         'minimum_known_cells': 4,
         'completion_confirmations': 2,
         'failed_goal_cooldown_s': 45.0,
+        'minimum_completion_route_length_m': 0.0,
     }
     explorer.grid = make_grid([
         [0, 0, 0],
@@ -626,6 +762,7 @@ def test_failed_frontier_waits_for_cooldown_without_counting_completion():
         [0, 0, 0],
     ])
     explorer.failed_goals = [(0.0, 0.0, 10.0)]
+    explorer.covered_route = []
     explorer.no_candidate_cycles = 1
     explorer.no_candidate_known_cells = None
     explorer.get_parameter = lambda name: SimpleNamespace(
@@ -645,6 +782,45 @@ def test_failed_frontier_waits_for_cooldown_without_counting_completion():
     assert statuses == [
         'reachable frontier cooling down after failure (35 s)'
     ]
+
+
+def test_exhausted_frontier_can_finish_a_minimum_length_course():
+    explorer = TerrainExplorer.__new__(TerrainExplorer)
+    values = {
+        'minimum_known_cells': 4,
+        'completion_confirmations': 2,
+        'completion_map_stability_cells': 2,
+        'failed_goal_cooldown_s': 45.0,
+        'minimum_completion_route_length_m': 5.0,
+    }
+    explorer.grid = make_grid([
+        [0, 0, 0],
+        [0, 0, -1],
+        [0, 0, 0],
+    ])
+    explorer.failed_goals = [(0.0, 0.0, 10.0)]
+    explorer.covered_route = [(0.0, 0.0), (5.0, 0.0)]
+    explorer.no_candidate_cycles = 0
+    explorer.no_candidate_known_cells = None
+    explorer.get_parameter = lambda name: SimpleNamespace(
+        value=values[name]
+    )
+    explorer._try_bootstrap_scan = lambda: False
+    statuses = []
+    completed = []
+    explorer._publish_status = statuses.append
+    explorer._set_complete = completed.append
+
+    explorer._handle_no_candidates('failed', now=20.0)
+    explorer._handle_no_candidates('failed', now=21.0)
+    explorer._handle_no_candidates('failed', now=22.0)
+
+    assert explorer.no_candidate_cycles == 2
+    assert completed == [True]
+    assert statuses[-2] == (
+        'course complete; remaining frontier exhausted (2/2)'
+    )
+    assert statuses[-1] == 'exploration complete: 8 terrain cells observed'
 
 
 def test_failed_frontier_exclusion_expires_after_cooldown():
@@ -668,6 +844,7 @@ def test_only_visited_frontiers_contribute_to_completion_confirmation():
         'minimum_known_cells': 4,
         'completion_confirmations': 2,
         'completion_map_stability_cells': 2,
+        'minimum_completion_route_length_m': 0.0,
     }
     explorer.grid = make_grid([
         [0, 0, 0],
@@ -676,6 +853,7 @@ def test_only_visited_frontiers_contribute_to_completion_confirmation():
     ])
     explorer.no_candidate_cycles = 0
     explorer.no_candidate_known_cells = None
+    explorer.covered_route = []
     explorer.get_parameter = lambda name: SimpleNamespace(
         value=values[name]
     )
@@ -702,6 +880,7 @@ def test_map_growth_resets_completion_confirmation():
         'minimum_known_cells': 4,
         'completion_confirmations': 2,
         'completion_map_stability_cells': 2,
+        'minimum_completion_route_length_m': 0.0,
     }
     explorer.grid = make_grid([
         [0, 0, 0],
@@ -710,6 +889,7 @@ def test_map_growth_resets_completion_confirmation():
     ])
     explorer.no_candidate_cycles = 1
     explorer.no_candidate_known_cells = 5
+    explorer.covered_route = []
     explorer.get_parameter = lambda name: SimpleNamespace(
         value=values[name]
     )
@@ -724,4 +904,39 @@ def test_map_growth_resets_completion_confirmation():
     assert explorer.no_candidate_known_cells == 8
     assert statuses == [
         'terrain map still updating (+3 cells); replanning'
+    ]
+
+
+def test_minimum_route_length_prevents_transient_completion():
+    explorer = TerrainExplorer.__new__(TerrainExplorer)
+    values = {
+        'minimum_known_cells': 4,
+        'completion_confirmations': 2,
+        'completion_map_stability_cells': 2,
+        'minimum_completion_route_length_m': 5.0,
+        'continuation_goal_enabled': False,
+    }
+    explorer.grid = make_grid([
+        [0, 0, 0],
+        [0, 0, -1],
+        [0, 0, 0],
+    ])
+    explorer.covered_route = [(0.0, 0.0), (2.0, 0.0)]
+    explorer.no_candidate_cycles = 1
+    explorer.no_candidate_known_cells = 8
+    explorer.get_parameter = lambda name: SimpleNamespace(
+        value=values[name]
+    )
+    explorer._try_bootstrap_scan = lambda: False
+    statuses = []
+    completed = []
+    explorer._publish_status = statuses.append
+    explorer._set_complete = completed.append
+
+    explorer._handle_no_candidates('none', now=20.0)
+
+    assert explorer.no_candidate_cycles == 0
+    assert completed == []
+    assert statuses == [
+        'waiting for additional reachable frontier (route 2.0/5.0 m)'
     ]

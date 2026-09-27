@@ -71,6 +71,24 @@ def generate_launch_description():
             'require_estop_heartbeat', default_value='true'
         ),
         DeclareLaunchArgument('max_forward_speed', default_value='0.10'),
+        DeclareLaunchArgument(
+            'nav2_vision_steering_weight', default_value='0.70'
+        ),
+        DeclareLaunchArgument('terrain_timeout_s', default_value='1.0'),
+        DeclareLaunchArgument(
+            'allow_camera_lidar_unknown_progress', default_value='false'
+        ),
+        DeclareLaunchArgument('unknown_progress_speed', default_value='0.10'),
+        DeclareLaunchArgument(
+            'metric_recovery_history_s', default_value='2.0'
+        ),
+        DeclareLaunchArgument(
+            'metric_history_duration_s', default_value='20.0'
+        ),
+        DeclareLaunchArgument('lidar_timeout_s', default_value='0.50'),
+        DeclareLaunchArgument(
+            'lidar_outlier_min_neighbors', default_value='3'
+        ),
         DeclareLaunchArgument('lidar_obstacle_min_z', default_value='0.12'),
         DeclareLaunchArgument(
             'obstacle_standoff_distance', default_value='2.0'
@@ -83,6 +101,9 @@ def generate_launch_description():
         ),
         DeclareLaunchArgument(
             'ribbon_fuse_straight_tracks', default_value='true'
+        ),
+        DeclareLaunchArgument(
+            'semantic_straight_line_only', default_value='true'
         ),
         DeclareLaunchArgument(
             'ribbon_pose_time_error_s', default_value='0.10'
@@ -133,6 +154,7 @@ def generate_launch_description():
                     LaunchConfiguration('ribbon_pose_time_error_s'),
                     value_type=float,
                 ),
+                'perception_valid_topic': '/red_boundary/boundary_valid',
             }],
         ),
         Node(
@@ -164,6 +186,40 @@ def generate_launch_description():
                     'max_forward_speed': ParameterValue(
                         LaunchConfiguration('max_forward_speed'),
                         value_type=float,
+                    ),
+                    'nav2_vision_steering_weight': ParameterValue(
+                        LaunchConfiguration('nav2_vision_steering_weight'),
+                        value_type=float,
+                    ),
+                    'terrain_timeout_s': ParameterValue(
+                        LaunchConfiguration('terrain_timeout_s'),
+                        value_type=float,
+                    ),
+                    'allow_camera_lidar_unknown_progress': ParameterValue(
+                        LaunchConfiguration(
+                            'allow_camera_lidar_unknown_progress'
+                        ),
+                        value_type=bool,
+                    ),
+                    'unknown_progress_speed': ParameterValue(
+                        LaunchConfiguration('unknown_progress_speed'),
+                        value_type=float,
+                    ),
+                    'metric_recovery_history_s': ParameterValue(
+                        LaunchConfiguration('metric_recovery_history_s'),
+                        value_type=float,
+                    ),
+                    'metric_history_duration_s': ParameterValue(
+                        LaunchConfiguration('metric_history_duration_s'),
+                        value_type=float,
+                    ),
+                    'lidar_timeout_s': ParameterValue(
+                        LaunchConfiguration('lidar_timeout_s'),
+                        value_type=float,
+                    ),
+                    'lidar_outlier_min_neighbors': ParameterValue(
+                        LaunchConfiguration('lidar_outlier_min_neighbors'),
+                        value_type=int,
                     ),
                     'lidar_obstacle_min_z': ParameterValue(
                         LaunchConfiguration('lidar_obstacle_min_z'),
@@ -200,6 +256,10 @@ def generate_launch_description():
                     'expected_lane_width': ParameterValue(
                         LaunchConfiguration('expected_lane_width'),
                         value_type=float,
+                    ),
+                    'semantic_straight_line_only': ParameterValue(
+                        LaunchConfiguration('semantic_straight_line_only'),
+                        value_type=bool,
                     ),
                     'camera_pose_verified': ParameterValue(
                         LaunchConfiguration('camera_pose_verified'),

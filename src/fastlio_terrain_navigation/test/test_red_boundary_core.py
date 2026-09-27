@@ -18,6 +18,7 @@ from fastlio_terrain_navigation.red_boundary_core import (
     extract_width_ranged_ribbon_tracks,
     filter_ribbon_components,
     guard_navigation_command,
+    infer_metric_boundary_pair_from_single_track,
     project_base_points_to_pixels,
     project_pixels_to_ribbon_ground,
     sample_ground_centerline,
@@ -25,6 +26,8 @@ from fastlio_terrain_navigation.red_boundary_core import (
     sample_unicycle_trajectory,
     smooth_ground_corridor,
     terrain_corridor_is_clear,
+    terrain_trajectory_is_clear,
+    terrain_trajectory_status,
     transform_planar_ground_points,
 )
 
@@ -225,6 +228,22 @@ def test_nav2_guard_clamps_forward_speed_inside_corridor():
     assert command.angular_z == 0.05
 
 
+def test_nav2_guard_blends_visual_centering_before_corridor_check():
+    command = guard_navigation_command(
+        straight_ground_corridor(),
+        linear_x=0.20,
+        angular_z=-0.40,
+        max_forward_speed=0.30,
+        guidance_angular_z=0.20,
+        guidance_weight=0.75,
+    )
+
+    assert command.safe
+    assert command.reason == 'nav2_vision_guided'
+    assert math.isclose(command.linear_x, 0.20)
+    assert math.isclose(command.angular_z, 0.05, abs_tol=1e-9)
+
+
 def test_nav2_guard_rejects_reverse_and_boundary_crossing():
     corridor = straight_ground_corridor(left_y=0.65, right_y=-0.65)
 
@@ -286,6 +305,50 @@ def test_terrain_guard_rejects_unknown_and_lethal_cells():
     assert not terrain_corridor_is_clear(*arguments)
     costs[15, 20] = -1
     assert not terrain_corridor_is_clear(*arguments)
+
+
+def test_terrain_guard_checks_turning_sweep_instead_of_straight_box():
+    costs = np.zeros((80, 80), dtype=np.int16)
+    resolution = 0.05
+    origin = -2.0
+    obstacle_column = int(math.floor((0.78 - origin) / resolution))
+    obstacle_row = int(math.floor((0.40 - origin) / resolution))
+    costs[obstacle_row, obstacle_column] = 100
+
+    assert not terrain_corridor_is_clear(
+        costs, resolution, origin, origin,
+        0.0, 0.0, 0.0, 0.80, 0.42,
+    )
+    assert terrain_trajectory_is_clear(
+        costs,
+        resolution,
+        origin,
+        origin,
+        0.0,
+        0.0,
+        0.0,
+        0.20,
+        -0.60,
+        0.80,
+        0.45,
+        0.45,
+        0.36,
+    )
+
+
+def test_terrain_trajectory_distinguishes_unknown_from_obstacle():
+    costs = np.zeros((40, 40), dtype=np.int16)
+    arguments = (
+        costs, 0.1, -2.0, -2.0, 0.0, 0.0, 0.0,
+        0.2, 0.0, 0.8, 0.45, 0.45, 0.36,
+    )
+    assert terrain_trajectory_status(*arguments) == 'clear'
+
+    costs[20, 27] = -1
+    assert terrain_trajectory_status(*arguments) == 'unknown'
+
+    costs[20, 27] = 100
+    assert terrain_trajectory_status(*arguments) == 'blocked'
 
 
 def test_horizontal_red_decoration_is_not_a_road_boundary():
@@ -484,6 +547,164 @@ def test_metric_controller_recovers_inward_when_curve_turn_is_unsafe():
     )
 
 
+def test_forward_curve_fit_does_not_shift_blind_area_into_ribbon():
+    # Regression from the Gazebo turn: the first observed samples are one metre
+    # ahead. Extrapolating the x=1 tangent to the body produced only 0.143 m of
+    # apparent clearance and stopped a centered robot despite the 2 m corridor.
+    corridor = GroundCorridor(
+        left=GroundBoundary(
+            slope=-0.053,
+            intercept=0.705,
+            x_min=1.0,
+            x_max=2.35,
+            residual=0.02,
+            curvature=0.119,
+        ),
+        right=GroundBoundary(
+            slope=-0.053,
+            intercept=-1.295,
+            x_min=1.0,
+            x_max=2.35,
+            residual=0.02,
+            curvature=0.119,
+        ),
+        lookahead_x=1.5,
+        center_offset=-0.214,
+        heading_error=0.296,
+        minimum_width=2.0,
+        confidence=0.8,
+        center_curvature=0.119,
+    )
+
+    command = compute_metric_follow_command(
+        corridor,
+        nominal_speed=0.30,
+        boundary_safety_margin=0.18,
+    )
+
+    assert command.safe
+    assert command.linear_x > 0.0
+
+
+def test_forward_curve_ignores_unobserved_rear_footprint():
+    # Regression from the Gazebo corner: the curved fit starts 0.44 m ahead,
+    # so none of the current body is supported by the camera observation.
+    corridor = GroundCorridor(
+        left=GroundBoundary(
+            slope=0.270,
+            intercept=0.622,
+            x_min=0.44,
+            x_max=2.17,
+            residual=0.02,
+            curvature=0.032,
+        ),
+        right=GroundBoundary(
+            slope=0.270,
+            intercept=-1.378,
+            x_min=0.44,
+            x_max=2.17,
+            residual=0.02,
+            curvature=0.032,
+        ),
+        lookahead_x=1.5,
+        center_offset=-0.069,
+        heading_error=0.350,
+        minimum_width=2.0,
+        confidence=0.8,
+        center_curvature=0.058,
+    )
+
+    command = compute_metric_follow_command(
+        corridor,
+        nominal_speed=0.30,
+        boundary_safety_margin=0.18,
+    )
+
+    assert command.safe
+    assert command.linear_x > 0.0
+
+
+def test_forward_curve_still_rejects_close_observed_boundary():
+    corridor = GroundCorridor(
+        left=GroundBoundary(
+            slope=0.0,
+            intercept=0.50,
+            x_min=0.40,
+            x_max=2.0,
+            residual=0.01,
+            curvature=0.02,
+        ),
+        right=GroundBoundary(
+            slope=0.0,
+            intercept=-1.10,
+            x_min=0.40,
+            x_max=2.0,
+            residual=0.01,
+            curvature=0.02,
+        ),
+        lookahead_x=1.2,
+        center_offset=-0.30,
+        heading_error=0.0,
+        minimum_width=1.60,
+        confidence=0.8,
+        center_curvature=0.04,
+    )
+
+    command = compute_metric_follow_command(
+        corridor,
+        nominal_speed=0.30,
+        footprint_front=0.45,
+        footprint_half_width=0.36,
+        boundary_safety_margin=0.18,
+    )
+
+    assert not command.safe
+    assert command.reason == 'boundary_clearance_stop'
+
+
+def test_forward_linear_turn_tangent_does_not_shift_blind_body_area():
+    # A sparsely observed bend can be reduced to a line. Its slope is a turn
+    # tangent, not evidence that the same line continues underneath the body.
+    corridor = GroundCorridor(
+        left=GroundBoundary(0.543, 0.483, 0.94, 2.03, 0.03),
+        right=GroundBoundary(0.543, -1.462, 0.94, 2.03, 0.03),
+        lookahead_x=1.5,
+        center_offset=0.041,
+        heading_error=0.498,
+        minimum_width=1.945,
+        confidence=0.8,
+    )
+
+    command = compute_metric_follow_command(
+        corridor,
+        nominal_speed=0.30,
+        boundary_safety_margin=0.18,
+    )
+
+    assert command.safe
+    assert command.linear_x > 0.0
+
+
+def test_predictive_curve_sweep_ignores_only_unobserved_samples():
+    corridor = GroundCorridor(
+        left=GroundBoundary(0.0, 1.0, 0.4, 3.0, 0.01, 0.02),
+        right=GroundBoundary(0.0, -1.0, 0.4, 3.0, 0.01, 0.02),
+        lookahead_x=1.5,
+        center_offset=0.0,
+        heading_error=0.0,
+        minimum_width=2.0,
+        confidence=0.9,
+        center_curvature=0.04,
+    )
+
+    assert command_stays_inside_corridor(
+        corridor, 0.25, 0.0, 0.45, 0.45, 0.36, 0.18, 0.8
+    )
+    assert not command_stays_inside_corridor(
+        corridor, 0.40, 1.5, 0.45, 0.45, 0.36, 0.18, 1.2
+    )
+
+
 def test_metric_corridor_rejects_swapped_boundaries():
     forward = np.linspace(0.5, 4.0, 20)
     physical_left = np.column_stack((
@@ -547,6 +768,68 @@ def test_inverse_perspective_histogram_follows_curved_ribbons():
     assert command.safe
     assert command.linear_x > 0.0
     assert command.angular_z > 0.0
+
+
+def test_single_right_ribbon_recovers_hidden_edge_from_known_width():
+    image = np.zeros((480, 640), dtype=np.uint8)
+    intrinsics = (185.0, 185.0, 320.0, 240.0)
+    camera_position = (0.62, 0.0, 0.80)
+    forward = np.linspace(1.2, 5.0, 100)
+    right = np.column_stack((
+        forward,
+        -1.0 + 0.08 * np.square(forward - 1.2),
+        np.full(forward.shape, 1.20),
+    ))
+    pixels = project_base_points_to_pixels(
+        right,
+        intrinsics,
+        camera_position,
+        camera_pitch_down=math.radians(-10.0),
+    )
+    cv2.polylines(
+        image,
+        [np.rint(pixels).astype(np.int32)],
+        False,
+        255,
+        5,
+    )
+
+    left_points, right_points = (
+        infer_metric_boundary_pair_from_single_track(
+            image,
+            intrinsics,
+            camera_position,
+            1.20,
+            expected_lane_width=2.0,
+            camera_pitch_down=math.radians(-10.0),
+            maximum_forward_distance=8.0,
+        )
+    )
+
+    assert left_points.shape[0] >= 3
+    assert left_points.shape == right_points.shape
+    assert np.allclose(
+        left_points[:, 1] - right_points[:, 1], 2.0, atol=1e-6
+    )
+    assert np.median(right_points[:3, 1]) < -0.5
+
+
+def test_centered_single_ribbon_is_not_assigned_to_a_side():
+    image = np.zeros((480, 640), dtype=np.uint8)
+    cv2.line(image, (320, 180), (320, 360), 255, 6)
+
+    left_points, right_points = (
+        infer_metric_boundary_pair_from_single_track(
+            image,
+            (320.0, 320.0, 320.0, 240.0),
+            (0.0, 0.0, 0.80),
+            1.20,
+            expected_lane_width=2.0,
+        )
+    )
+
+    assert left_points.shape == (0, 3)
+    assert right_points.shape == (0, 3)
 
 
 def test_fixed_lane_width_recovers_depth_for_ribbons_rising_up_ramp():

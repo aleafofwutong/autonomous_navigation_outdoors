@@ -469,6 +469,10 @@ the mapped component, or too close to a boundary. Completion is rechecked every
 10 seconds, but map-cell-count jitter alone does not toggle the state. Only a
 new safe reachable frontier resumes exploration.
 
+For bounded demonstration courses, `minimum_completion_route_length_m` can
+delay completion until the robot has actually driven the required route. Its
+default is zero, so normal open-ended exploration behavior is unchanged.
+
 ## Gazebo terrain simulation
 
 Gazebo Classic can run the X30 model with a simulated 32-line 3D lidar,

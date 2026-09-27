@@ -170,6 +170,7 @@ def safe_frontier_candidates(
     centerline_clearance_m: float = 0.0,
     backtrack_penalty: float = 0.0,
     backtrack_angle_rad: float = 2.094,
+    maximum_frontier_heading_error_rad: float = math.pi,
 ) -> List[Candidate]:
     """Rank safe staging cells on reachable known/unknown boundaries.
 
@@ -301,14 +302,17 @@ def safe_frontier_candidates(
         )
         information_area = information_cells * resolution * resolution
         score = information_area - distance_penalty * path_distance
-        if robot_yaw is not None and (
-            heading_penalty > 0.0 or backtrack_penalty > 0.0
-        ):
+        if robot_yaw is not None:
             target_yaw = math.atan2(y - robot_y, x - robot_x)
             heading_error = math.atan2(
                 math.sin(target_yaw - robot_yaw),
                 math.cos(target_yaw - robot_yaw),
             )
+            maximum_heading_error = float(np.clip(
+                maximum_frontier_heading_error_rad, 0.0, math.pi
+            ))
+            if abs(heading_error) > maximum_heading_error:
+                continue
             score -= max(0.0, heading_penalty) * abs(heading_error)
             if abs(heading_error) > backtrack_angle_rad:
                 score -= max(0.0, backtrack_penalty)
@@ -377,6 +381,72 @@ def point_is_traversable(
     return True
 
 
+def safe_continuation_goal(
+    grid: OccupancyGrid,
+    robot_x: float,
+    robot_y: float,
+    robot_yaw: float,
+    maximum_distance_m: float,
+    minimum_distance_m: float,
+    maximum_angle_rad: float,
+    angle_step_rad: float,
+    max_cost: int,
+    clearance_m: float,
+    excluded_points: Sequence[Exclusion] = (),
+) -> Optional[Tuple[float, float]]:
+    """Find a short, fully observed forward segment for active exploration.
+
+    This is a bounded fallback for camera-guided courses where conservative
+    frontier erosion can temporarily remove every staging cell.  It never
+    targets an unknown cell; the visual corridor and lidar safety gate remain
+    responsible for correcting or stopping the resulting Nav2 command.
+    """
+    resolution = float(grid.info.resolution)
+    maximum_distance = max(0.0, float(maximum_distance_m))
+    minimum_distance = max(resolution, float(minimum_distance_m))
+    if resolution <= 0.0 or maximum_distance < minimum_distance:
+        return None
+    maximum_angle = max(0.0, min(math.pi / 2.0, maximum_angle_rad))
+    angle_step = max(math.radians(1.0), float(angle_step_rad))
+    angle_offsets = [0.0]
+    offset = angle_step
+    while offset <= maximum_angle + 1e-6:
+        angle_offsets.extend((offset, -offset))
+        offset += angle_step
+    distance_step = max(resolution, 0.10)
+    distances = np.arange(
+        maximum_distance,
+        minimum_distance - 0.5 * distance_step,
+        -distance_step,
+    )
+    sample_step = max(0.05, 0.5 * resolution)
+    for distance in distances:
+        for angle_offset in angle_offsets:
+            heading = robot_yaw + angle_offset
+            target_x = robot_x + float(distance) * math.cos(heading)
+            target_y = robot_y + float(distance) * math.sin(heading)
+            if any(
+                math.hypot(target_x - x, target_y - y) < radius
+                for x, y, radius in excluded_points
+            ):
+                continue
+            sample_count = max(1, int(math.ceil(distance / sample_step)))
+            if all(
+                point_is_traversable(
+                    grid,
+                    robot_x + distance * index / sample_count
+                    * math.cos(heading),
+                    robot_y + distance * index / sample_count
+                    * math.sin(heading),
+                    max_cost,
+                    clearance_m,
+                )
+                for index in range(1, sample_count + 1)
+            ):
+                return target_x, target_y
+    return None
+
+
 class TerrainExplorer(Node):
     def __init__(self):
         super().__init__('terrain_explorer')
@@ -392,6 +462,9 @@ class TerrainExplorer(Node):
         self.declare_parameter('heading_penalty', 4.0)
         self.declare_parameter('backtrack_penalty', 8.0)
         self.declare_parameter('backtrack_angle_rad', 2.094)
+        self.declare_parameter(
+            'maximum_frontier_heading_error_rad', math.pi
+        )
         self.declare_parameter('centerline_weight', 4.0)
         self.declare_parameter('centerline_clearance_m', 1.20)
         self.declare_parameter('min_goal_distance_m', 1.20)
@@ -408,6 +481,17 @@ class TerrainExplorer(Node):
         self.declare_parameter('failed_goal_cooldown_s', 45.0)
         self.declare_parameter('min_map_gain_cells', 25)
         self.declare_parameter('minimum_known_cells', 100)
+        self.declare_parameter('minimum_completion_route_length_m', 0.0)
+        self.declare_parameter('continuation_goal_enabled', False)
+        self.declare_parameter('continuation_goal_distance_m', 1.40)
+        self.declare_parameter('continuation_goal_min_distance_m', 0.60)
+        self.declare_parameter(
+            'continuation_goal_max_angle_rad', math.radians(45.0)
+        )
+        self.declare_parameter(
+            'continuation_goal_angle_step_rad', math.radians(15.0)
+        )
+        self.declare_parameter('continuation_goal_clearance_m', 0.35)
         self.declare_parameter('completion_confirmations', 8)
         self.declare_parameter('completion_map_stability_cells', 25)
         self.declare_parameter('max_cost', 70)
@@ -522,7 +606,10 @@ class TerrainExplorer(Node):
 
     def _record_route_sample(self):
         """Remember explored corridors so the next goal advances, not repeats."""
-        if self.active_goal is None or self.goal_kind != 'frontier':
+        if (
+            self.active_goal is None
+            or self.goal_kind not in ('frontier', 'continuation')
+        ):
             return
         spacing = max(
             0.05,
@@ -615,6 +702,14 @@ class TerrainExplorer(Node):
             self.get_parameter('route_exclusion_radius_m').value
         )
         return [(x, y, radius) for x, y in self.covered_route]
+
+    def _covered_route_length(self) -> float:
+        return sum(
+            math.hypot(next_x - x, next_y - y)
+            for (x, y), (next_x, next_y) in zip(
+                self.covered_route, self.covered_route[1:]
+            )
+        )
 
     def _failure_retry_seconds(self, now: float) -> float:
         cooldown = float(
@@ -727,6 +822,9 @@ class TerrainExplorer(Node):
             float(self.get_parameter('centerline_clearance_m').value),
             float(self.get_parameter('backtrack_penalty').value),
             float(self.get_parameter('backtrack_angle_rad').value),
+            float(self.get_parameter(
+                'maximum_frontier_heading_error_rad'
+            ).value),
         )
         visited_candidates = exclude_frontier_candidates(
             self.grid, all_candidates, self._visited_exclusions()
@@ -776,13 +874,38 @@ class TerrainExplorer(Node):
         if has_unknown and self._try_bootstrap_scan():
             self.no_candidate_cycles = 0
             return
-        if frontier_state == 'failed':
+        minimum_route = max(
+            0.0,
+            float(self.get_parameter(
+                'minimum_completion_route_length_m'
+            ).value),
+        )
+        route_length = self._covered_route_length()
+        course_route_complete = (
+            minimum_route > 0.0 and route_length >= minimum_route
+        )
+        if (
+            route_length < minimum_route
+            and self._try_continuation_goal()
+        ):
+            self.no_candidate_cycles = 0
+            self.no_candidate_known_cells = known
+            return
+        if frontier_state == 'failed' and not course_route_complete:
             self.no_candidate_cycles = 0
             self.no_candidate_known_cells = known
             retry_seconds = self._failure_retry_seconds(now)
             self._publish_status(
                 'reachable frontier cooling down after failure (%.0f s)'
                 % retry_seconds
+            )
+            return
+        if route_length < minimum_route:
+            self.no_candidate_cycles = 0
+            self.no_candidate_known_cells = known
+            self._publish_status(
+                'waiting for additional reachable frontier '
+                '(route %.1f/%.1f m)' % (route_length, minimum_route)
             )
             return
         stable_delta = max(
@@ -815,6 +938,8 @@ class TerrainExplorer(Node):
         )
         if frontier_state in ('visited', 'covered'):
             status = 'no unvisited reachable frontier'
+        elif frontier_state == 'failed':
+            status = 'course complete; remaining frontier exhausted'
         elif has_unknown:
             status = 'no safe reachable frontier'
         else:
@@ -828,6 +953,45 @@ class TerrainExplorer(Node):
             self._publish_status(
                 'exploration complete: %d terrain cells observed' % known
             )
+
+    def _try_continuation_goal(self) -> bool:
+        if not bool(
+            self.get_parameter('continuation_goal_enabled').value
+        ):
+            return False
+        goal = safe_continuation_goal(
+            self.grid,
+            self.robot_x,
+            self.robot_y,
+            self.robot_yaw,
+            float(self.get_parameter('continuation_goal_distance_m').value),
+            float(
+                self.get_parameter(
+                    'continuation_goal_min_distance_m'
+                ).value
+            ),
+            float(
+                self.get_parameter(
+                    'continuation_goal_max_angle_rad'
+                ).value
+            ),
+            float(
+                self.get_parameter(
+                    'continuation_goal_angle_step_rad'
+                ).value
+            ),
+            int(self.get_parameter('max_cost').value),
+            float(
+                self.get_parameter('continuation_goal_clearance_m').value
+            ),
+            self._failed_exclusions(time.monotonic()),
+        )
+        if goal is None:
+            return False
+        self._send_goal(
+            goal[0], goal[1], None, goal_kind='continuation'
+        )
+        return True
 
     def _try_bootstrap_scan(self) -> bool:
         if not bool(
@@ -922,7 +1086,7 @@ class TerrainExplorer(Node):
         if not self.action_client.server_is_ready():
             self._publish_status('waiting_for_nav2_action_server')
             return
-        if goal_kind == 'frontier':
+        if goal_kind in ('frontier', 'continuation'):
             self.frontier_goal_attempted = True
         yaw = (
             math.atan2(y - self.robot_y, x - self.robot_x)
@@ -954,6 +1118,11 @@ class TerrainExplorer(Node):
             self._publish_status(
                 'bootstrap scan turn %d/%d toward yaw %.2f rad'
                 % (self.bootstrap_scan_attempts, maximum, yaw)
+            )
+        elif goal_kind == 'continuation':
+            self._publish_status(
+                'sending safe continuation goal x=%.2f y=%.2f'
+                % (x, y)
             )
         else:
             self._publish_status(
@@ -1013,11 +1182,13 @@ class TerrainExplorer(Node):
         if not self.enabled:
             self._cancel_active_goal('disabled')
             return
-        self._publish_status(
-            'scanning_in_place'
-            if self.goal_kind == 'bootstrap_scan'
-            else 'navigating_to_frontier'
-        )
+        if self.goal_kind == 'bootstrap_scan':
+            status = 'scanning_in_place'
+        elif self.goal_kind == 'continuation':
+            status = 'navigating_safe_continuation'
+        else:
+            status = 'navigating_to_frontier'
+        self._publish_status(status)
 
     def _goal_result_callback(self, future):
         try:
@@ -1040,6 +1211,11 @@ class TerrainExplorer(Node):
                 'bootstrap scan finished: status=%d map_gain=%d'
                 % (status, gain)
             )
+        elif self.goal_kind == 'continuation' and succeeded:
+            self._publish_status(
+                'safe continuation reached; discovered %d terrain cells'
+                % gain
+            )
         elif succeeded and gain >= minimum_gain:
             if self.goal_target is not None:
                 self.visited_goals.append(self.goal_target)
@@ -1061,7 +1237,10 @@ class TerrainExplorer(Node):
         self.last_plan_time = 0.0
 
     def _record_failed_goal(self, stagnant: bool):
-        if self.goal_target is None or self.goal_kind != 'frontier':
+        if (
+            self.goal_target is None
+            or self.goal_kind not in ('frontier', 'continuation')
+        ):
             return
         failed_at = time.monotonic()
         self.failed_goals.append((*self.goal_target, failed_at))

@@ -148,7 +148,9 @@ def create_app(bridge, static):
             pass
         finally:
             push_task.cancel()
-            with suppress(asyncio.CancelledError, WebSocketDisconnect):
+            with suppress(
+                    asyncio.CancelledError, asyncio.TimeoutError,
+                    WebSocketDisconnect):
                 await push_task
             bridge.client_disconnected(client_id)
 

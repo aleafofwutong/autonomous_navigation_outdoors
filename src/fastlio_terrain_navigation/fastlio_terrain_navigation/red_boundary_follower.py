@@ -36,12 +36,13 @@ from .red_boundary_core import (
     detect_red_boundaries,
     extract_metric_boundary_points,
     extract_width_ranged_ribbon_tracks,
+    infer_metric_boundary_pair_from_single_track,
     project_base_points_to_pixels,
     project_pixels_to_ribbon_ground,
     sample_ground_centerline,
     sample_unicycle_trajectory,
     smooth_ground_corridor,
-    terrain_corridor_is_clear,
+    terrain_trajectory_status,
     transform_planar_ground_points,
 )
 from .registered_cloud_bridge import transform_xyz
@@ -232,6 +233,7 @@ class RedBoundaryFollower(Node):
             'input_cmd_vel_topic', '/ribbon_navigation/nav_cmd_vel'
         )
         self.declare_parameter('input_cmd_vel_timeout_s', 0.30)
+        self.declare_parameter('nav2_vision_steering_weight', 0.70)
         self.declare_parameter('terrain_costmap_topic', '/terrain_map/costmap')
         self.declare_parameter('odometry_topic', '/terrain/odometry_3d')
         self.declare_parameter('motion_enabled', False)
@@ -291,6 +293,8 @@ class RedBoundaryFollower(Node):
         self.declare_parameter('metric_history_pose_timeout_s', 0.50)
         self.declare_parameter('metric_history_max_pose_jump', 0.50)
         self.declare_parameter('metric_history_max_yaw_jump_deg', 25.0)
+        self.declare_parameter('metric_recovery_history_s', 2.0)
+        self.declare_parameter('metric_recovery_max_angular_speed', 0.35)
         self.declare_parameter('footprint_front', 0.45)
         self.declare_parameter('footprint_rear', 0.45)
         self.declare_parameter('footprint_half_width', 0.36)
@@ -300,6 +304,10 @@ class RedBoundaryFollower(Node):
         self.declare_parameter('terrain_stop_distance', 0.80)
         self.declare_parameter('terrain_half_width', 0.42)
         self.declare_parameter('terrain_maximum_cost', 70)
+        self.declare_parameter(
+            'allow_camera_lidar_unknown_progress', False
+        )
+        self.declare_parameter('unknown_progress_speed', 0.10)
         self.declare_parameter('hue_low_max', 12)
         self.declare_parameter('hue_high_min', 165)
         self.declare_parameter('saturation_min', 100)
@@ -701,6 +709,32 @@ class RedBoundaryFollower(Node):
                 self.consecutive_valid_frames += 1
             else:
                 self.consecutive_valid_frames = 0
+            history_size = len(self.metric_boundary_history)
+        if raw_corridor is not None and not command.safe:
+            self.get_logger().warning(
+                'Rejected metric corridor: reason=%s history=%d '
+                'left=(a=%.3f m=%.3f b=%.3f x=[%.2f,%.2f]) '
+                'right=(a=%.3f m=%.3f b=%.3f x=[%.2f,%.2f]) '
+                'offset=%.3f heading=%.3f width=%.3f'
+                % (
+                    command.reason,
+                    history_size,
+                    raw_corridor.left.curvature,
+                    raw_corridor.left.slope,
+                    raw_corridor.left.intercept,
+                    raw_corridor.left.x_min,
+                    raw_corridor.left.x_max,
+                    raw_corridor.right.curvature,
+                    raw_corridor.right.slope,
+                    raw_corridor.right.intercept,
+                    raw_corridor.right.x_min,
+                    raw_corridor.right.x_max,
+                    raw_corridor.center_offset,
+                    raw_corridor.heading_error,
+                    raw_corridor.minimum_width,
+                ),
+                throttle_duration_sec=5.0,
+            )
         self._publish_images(
             message,
             image,
@@ -1181,18 +1215,73 @@ class RedBoundaryFollower(Node):
                 observation.right, intrinsics
             )
             polynomial_order = 1
-        elif min(left_points.shape[0], right_points.shape[0]) < 4:
+        if (
+            left_points.shape[0] < minimum_metric_points
+            or right_points.shape[0] < minimum_metric_points
+        ) and expected_lane_width > 0.0:
+            left_points, right_points = (
+                infer_metric_boundary_pair_from_single_track(
+                    mask,
+                    intrinsics,
+                    (
+                        self.get_parameter('camera_x').value,
+                        self.get_parameter('camera_y').value,
+                        self.get_parameter('camera_height').value,
+                    ),
+                    float(self.get_parameter('ribbon_height').value),
+                    expected_lane_width,
+                    camera_roll=math.radians(float(
+                        self.get_parameter('camera_roll_deg').value
+                    )),
+                    camera_pitch_down=math.radians(float(
+                        self.get_parameter('camera_pitch_down_deg').value
+                    )),
+                    camera_yaw=math.radians(float(
+                        self.get_parameter('camera_yaw_deg').value
+                    )),
+                    maximum_forward_distance=float(
+                        self.get_parameter(
+                            'maximum_projection_distance'
+                        ).value
+                    ),
+                    longitudinal_bin_size=float(
+                        self.get_parameter('metric_bin_size').value
+                    ),
+                    minimum_lateral_separation=float(
+                        self.get_parameter(
+                            'minimum_metric_lateral_separation'
+                        ).value
+                    ),
+                    minimum_cluster_pixels=int(
+                        self.get_parameter(
+                            'minimum_metric_cluster_pixels'
+                        ).value
+                    ),
+                )
+            )
+        if min(left_points.shape[0], right_points.shape[0]) < 4:
             polynomial_order = 1
-        left_points, right_points = self._metric_points_with_history(
-            left_points, right_points
+        recovery_only = (
+            left_points.shape[0] < minimum_metric_points
+            or right_points.shape[0] < minimum_metric_points
         )
+        if recovery_only:
+            left_points, right_points = (
+                self._metric_points_from_recent_history()
+            )
+            polynomial_order = 1
+        else:
+            left_points, right_points = self._metric_points_with_history(
+                left_points, right_points
+            )
         return self._finish_metric_command(
-            observation,
+            None if recovery_only else observation,
             left_points,
             right_points,
             intrinsics,
             calibrated,
             polynomial_order,
+            recovery_only=recovery_only,
         )
 
     def _finish_metric_command(
@@ -1203,6 +1292,7 @@ class RedBoundaryFollower(Node):
         intrinsics,
         calibrated,
         polynomial_order,
+        recovery_only=False,
     ):
         boundary_points = (left_points, right_points)
         support_confidence = min(
@@ -1269,6 +1359,21 @@ class RedBoundaryFollower(Node):
             )
         display_corridor = self._stabilize_corridor(raw_corridor)
         command = self._metric_follow_command(raw_corridor)
+        if recovery_only and command.safe:
+            command = FollowCommand(
+                0.0,
+                float(np.clip(
+                    command.angular_z,
+                    -float(self.get_parameter(
+                        'metric_recovery_max_angular_speed'
+                    ).value),
+                    float(self.get_parameter(
+                        'metric_recovery_max_angular_speed'
+                    ).value),
+                )),
+                True,
+                'metric_corridor_reacquire',
+            )
         return (
             command,
             boundary_points,
@@ -1384,6 +1489,50 @@ class RedBoundaryFollower(Node):
 
         return local_history(1), local_history(2)
 
+    def _metric_points_from_recent_history(self):
+        """Transform a short, still-local boundary history into the body frame."""
+        now = time.monotonic()
+        maximum_age = max(
+            0.0,
+            float(self.get_parameter('metric_recovery_history_s').value),
+        )
+        with self.lock:
+            pose = self.robot_pose
+            pose_time = self.last_pose_monotonic
+            history = [
+                item for item in self.metric_boundary_history
+                if now - item[0] <= maximum_age
+            ]
+        if (
+            pose is None or pose_time is None or not history
+            or now - pose_time > float(self.get_parameter(
+                'metric_history_pose_timeout_s'
+            ).value)
+        ):
+            empty = np.empty((0, 3), dtype=np.float32)
+            return empty, empty.copy()
+        minimum_x = -float(
+            self.get_parameter('metric_history_rear_distance').value
+        )
+        maximum_x = float(
+            self.get_parameter('metric_history_forward_distance').value
+        )
+
+        def local_history(index):
+            points = np.vstack([
+                transform_planar_ground_points(item[index], pose, inverse=True)
+                for item in history
+            ])
+            points = points[
+                (points[:, 0] >= minimum_x) & (points[:, 0] <= maximum_x)
+            ]
+            return self._compress_metric_track(
+                points,
+                0.5 * float(self.get_parameter('metric_bin_size').value),
+            )
+
+        return local_history(1), local_history(2)
+
     def _publish_metric_boundaries(self, source, boundary_tracks):
         if not self.get_parameter('publish_metric_boundaries').value:
             return
@@ -1406,7 +1555,7 @@ class RedBoundaryFollower(Node):
             make_xyzi_cloud(header, points, intensity)
         )
 
-    def _terrain_guard_reason(self, now):
+    def _terrain_guard_reason(self, now, command):
         if not self.get_parameter('use_terrain_guard').value:
             return None
         with self.lock:
@@ -1423,7 +1572,7 @@ class RedBoundaryFollower(Node):
             or now - map_time > timeout or now - pose_time > timeout
         ):
             return 'terrain_guard_stale'
-        clear = terrain_corridor_is_clear(
+        status = terrain_trajectory_status(
             costs,
             float(info.resolution),
             float(info.origin.position.x),
@@ -1431,11 +1580,76 @@ class RedBoundaryFollower(Node):
             pose[0],
             pose[1],
             pose[2],
+            command.linear_x,
+            command.angular_z,
             float(self.get_parameter('terrain_stop_distance').value),
-            float(self.get_parameter('terrain_half_width').value),
+            float(self.get_parameter('footprint_front').value),
+            float(self.get_parameter('footprint_rear').value),
+            max(
+                float(self.get_parameter('terrain_half_width').value),
+                float(self.get_parameter('footprint_half_width').value),
+            ),
             int(self.get_parameter('terrain_maximum_cost').value),
+            float(self.get_parameter('prediction_horizon').value),
         )
-        return None if clear else 'terrain_ahead_blocked_or_unknown'
+        if status == 'clear':
+            return None
+        if status == 'blocked':
+            return 'terrain_ahead_blocked'
+        return 'terrain_ahead_unknown'
+
+    def _terrain_safe_nav2_recovery(
+        self,
+        now,
+        raw_corridor,
+        nav_command,
+        vision_angular,
+        configured_guidance_weight,
+    ):
+        """Reduce visual steering only when its command arc leaves safe terrain."""
+        tried_weights = []
+        for weight in (0.5 * configured_guidance_weight, 0.0):
+            if any(abs(weight - tried) < 1e-6 for tried in tried_weights):
+                continue
+            tried_weights.append(weight)
+            candidate = guard_navigation_command(
+                raw_corridor,
+                nav_command[0],
+                nav_command[1],
+                footprint_front=float(
+                    self.get_parameter('footprint_front').value
+                ),
+                footprint_rear=float(
+                    self.get_parameter('footprint_rear').value
+                ),
+                footprint_half_width=float(
+                    self.get_parameter('footprint_half_width').value
+                ),
+                safety_margin=float(
+                    self.get_parameter('boundary_safety_margin').value
+                ),
+                prediction_horizon=float(
+                    self.get_parameter('prediction_horizon').value
+                ),
+                max_forward_speed=float(
+                    self.get_parameter('max_forward_speed').value
+                ),
+                max_angular_speed=float(
+                    self.get_parameter('max_angular_speed').value
+                ),
+                guidance_angular_z=vision_angular,
+                guidance_weight=weight,
+            )
+            if candidate.safe and self._terrain_guard_reason(
+                now, candidate
+            ) is None:
+                return FollowCommand(
+                    candidate.linear_x,
+                    candidate.angular_z,
+                    True,
+                    'nav2_terrain_steering_recovery',
+                )
+        return None
 
     def _control_timer(self):
         now = time.monotonic()
@@ -1451,8 +1665,15 @@ class RedBoundaryFollower(Node):
             lidar_error = self.lidar_error
             nav_command = self.nav_command
             nav_command_time = self.last_nav_command_monotonic
-        perception_safe = command.safe and raw_corridor is not None
+        perception_safe = (
+            command.safe
+            and raw_corridor is not None
+            and command.reason != 'metric_corridor_reacquire'
+        )
         command_mode = str(self.get_parameter('command_mode').value)
+        recovery_only = False
+        vision_angular = None
+        guidance_weight = 0.0
         if command_mode not in ('follow', 'nav2_guard'):
             command = FollowCommand(0.0, 0.0, False, 'invalid_command_mode')
         elif command_mode == 'nav2_guard':
@@ -1467,10 +1688,21 @@ class RedBoundaryFollower(Node):
                     0.0, 0.0, False, 'nav2_command_timeout'
                 )
             elif command.safe:
+                recovery_only = (
+                    command.reason == 'metric_corridor_reacquire'
+                )
+                vision_angular = command.angular_z
+                guidance_weight = (
+                    0.0 if recovery_only else float(
+                        self.get_parameter(
+                            'nav2_vision_steering_weight'
+                        ).value
+                    )
+                )
                 command = guard_navigation_command(
                     raw_corridor,
-                    nav_command[0],
-                    nav_command[1],
+                    0.0 if recovery_only else nav_command[0],
+                    vision_angular if recovery_only else nav_command[1],
                     footprint_front=float(
                         self.get_parameter('footprint_front').value
                     ),
@@ -1492,7 +1724,20 @@ class RedBoundaryFollower(Node):
                     max_angular_speed=float(
                         self.get_parameter('max_angular_speed').value
                     ),
+                    guidance_angular_z=(
+                        None if recovery_only else vision_angular
+                    ),
+                    guidance_weight=(
+                        guidance_weight
+                    ),
                 )
+                if recovery_only and command.safe:
+                    command = FollowCommand(
+                        command.linear_x,
+                        command.angular_z,
+                        True,
+                        'metric_corridor_reacquire',
+                    )
         reason = command.reason
         allowed = command.safe
         if emergency_latched:
@@ -1535,10 +1780,50 @@ class RedBoundaryFollower(Node):
         if allowed and (
             command.linear_x > 0.0 or abs(command.angular_z) > 0.0
         ):
-            terrain_reason = self._terrain_guard_reason(now)
+            terrain_reason = self._terrain_guard_reason(now, command)
+            if (
+                terrain_reason is not None
+                and command_mode == 'nav2_guard'
+                and not recovery_only
+                and raw_corridor is not None
+                and nav_command is not None
+                and vision_angular is not None
+            ):
+                terrain_recovery = self._terrain_safe_nav2_recovery(
+                    now,
+                    raw_corridor,
+                    nav_command,
+                    vision_angular,
+                    guidance_weight,
+                )
+                if terrain_recovery is not None:
+                    command = terrain_recovery
+                    terrain_reason = None
+            if (
+                terrain_reason == 'terrain_ahead_unknown'
+                and bool(self.get_parameter(
+                    'allow_camera_lidar_unknown_progress'
+                ).value)
+                and self.get_parameter('use_lidar_guard').value
+                and command.linear_x > 0.0
+            ):
+                command = FollowCommand(
+                    min(
+                        command.linear_x,
+                        max(0.0, float(self.get_parameter(
+                            'unknown_progress_speed'
+                        ).value)),
+                    ),
+                    command.angular_z,
+                    True,
+                    'camera_lidar_unknown_progress',
+                )
+                terrain_reason = None
             if terrain_reason is not None:
                 allowed = False
                 reason = terrain_reason
+            else:
+                reason = command.reason
         if allowed and self.get_parameter('use_lidar_guard').value:
             timeout = float(self.get_parameter('lidar_timeout_s').value)
             if any(

@@ -9,12 +9,18 @@ terrain_explorer:
     # while leaving one padded body radius to unknown terrain or ribbon costs.
     frontier_clearance_m: 0.60
     obstacle_clearance_m: 0.55
-    path_clearance_m: 0.55
+    # Keep the full obstacle margin, but use a 0.45 m unknown-space erosion.
+    # At 0.10 m/cell, 0.55 m rounds to six cells and disconnects the mapped
+    # inside corner even though the physical two-metre course is traversable.
+    path_clearance_m: 0.45
     information_radius_m: 1.80
     distance_penalty: 0.25
     heading_penalty: 5.0
     backtrack_penalty: 10.0
     backtrack_angle_rad: 2.094
+    # Permit the course's right-angle bend, but never select a rear frontier
+    # that would require reversing outside the head camera's field of view.
+    maximum_frontier_heading_error_rad: 1.7453
     centerline_weight: 8.0
     centerline_clearance_m: 0.95
     min_goal_distance_m: 0.90
@@ -28,9 +34,23 @@ terrain_explorer:
     max_route_history_points: 2000
     failed_goal_radius_m: 1.80
     stagnant_goal_radius_m: 2.20
-    failed_goal_cooldown_s: 300.0
+    # A changing camera/lidar frontier can be transiently rejected at the bend.
+    # Retry promptly instead of parking for five minutes in a short course.
+    failed_goal_cooldown_s: 12.0
     min_map_gain_cells: 18
     minimum_known_cells: 100
+    # Require the turn and ramp to be traversed before the web safety chain
+    # accepts completion from a temporarily stable map.
+    minimum_completion_route_length_m: 23.0
+    # If frontier erosion temporarily closes the inside of the bend, issue a
+    # short goal only through already observed free cells. Camera ribbon
+    # guidance and the lidar/terrain command gate still constrain every twist.
+    continuation_goal_enabled: true
+    continuation_goal_distance_m: 1.40
+    continuation_goal_min_distance_m: 0.60
+    continuation_goal_max_angle_rad: 0.7854
+    continuation_goal_angle_step_rad: 0.2618
+    continuation_goal_clearance_m: 0.35
     completion_confirmations: 6
     completion_map_stability_cells: 18
     max_cost: 70

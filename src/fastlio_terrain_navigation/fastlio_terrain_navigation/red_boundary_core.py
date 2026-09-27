@@ -86,6 +86,23 @@ class GroundBoundary:
 
     def y_at(self, x: float) -> float:
         x = float(x)
+        if x < self.x_min and self.x_min > 0.0 and self.curvature != 0.0:
+            # Extend measured curvature through at most 0.5 m of the camera
+            # blind area, then use the tangent at that anchor. A tangent from
+            # x_min shifts nearby bends sideways across the body; extending a
+            # distant bend all the way to x=0 invents curvature under a robot
+            # that has not reached the bend yet.
+            curve_anchor = max(0.0, self.x_min - 0.50)
+            near_x = max(x, curve_anchor)
+            near_y = (
+                self.curvature * near_x * near_x
+                + self.slope * near_x
+                + self.intercept
+            )
+            if x == near_x:
+                return near_y
+            tangent = 2.0 * self.curvature * near_x + self.slope
+            return near_y + tangent * (x - near_x)
         fitted_x = float(np.clip(x, self.x_min, self.x_max))
         fitted_y = (
             self.curvature * fitted_x * fitted_x
@@ -884,6 +901,97 @@ def extract_metric_boundary_points(
     )
 
 
+def infer_metric_boundary_pair_from_single_track(
+    mask: np.ndarray,
+    intrinsics: Sequence[float],
+    camera_position: Sequence[float],
+    ribbon_height: float,
+    expected_lane_width: float,
+    camera_roll: float = 0.0,
+    camera_pitch_down: float = 0.0,
+    camera_yaw: float = 0.0,
+    maximum_forward_distance: float = 8.0,
+    longitudinal_bin_size: float = 0.20,
+    minimum_lateral_separation: float = 0.55,
+    minimum_cluster_pixels: int = 2,
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Infer the hidden tape only when one unambiguous side remains visible.
+
+    Tight bends can move the near part of one boundary outside a wide-angle
+    camera. The remaining long component still establishes the road tangent.
+    Its near-field lateral sign identifies the side, and the measured course
+    width supplies the opposite edge. A centered track is ambiguous and is
+    rejected instead of guessing.
+    """
+    mask = np.asarray(mask)
+    empty = np.empty((0, 3), dtype=np.float32)
+    if (
+        mask.ndim != 2
+        or longitudinal_bin_size <= 0.0
+        or expected_lane_width <= 0.0
+    ):
+        return empty, empty.copy()
+    component_count, _ = cv2.connectedComponents(
+        np.asarray(mask > 0, dtype=np.uint8), connectivity=8
+    )
+    if component_count - 1 != 1:
+        return empty, empty.copy()
+    rows, columns = np.nonzero(mask)
+    if rows.size < max(8, int(minimum_cluster_pixels)):
+        return empty, empty.copy()
+    maximum_samples = 16000
+    stride = max(1, int(math.ceil(rows.size / maximum_samples)))
+    projected = project_pixels_to_ribbon_ground(
+        np.column_stack((columns[::stride], rows[::stride])),
+        intrinsics,
+        camera_position,
+        ribbon_height,
+        camera_roll=camera_roll,
+        camera_pitch_down=camera_pitch_down,
+        camera_yaw=camera_yaw,
+        maximum_forward_distance=maximum_forward_distance,
+    )
+    if projected.shape[0] < max(3, int(minimum_cluster_pixels)):
+        return empty, empty.copy()
+    bins = np.floor(
+        projected[:, 0] / float(longitudinal_bin_size)
+    ).astype(np.int64)
+    track = []
+    for bin_id in np.unique(bins):
+        samples = projected[bins == bin_id]
+        if samples.shape[0] < int(minimum_cluster_pixels):
+            continue
+        track.append((
+            float(np.median(samples[:, 0])),
+            float(np.median(samples[:, 1])),
+            0.0,
+        ))
+    if len(track) < 3:
+        return empty, empty.copy()
+    track = np.ascontiguousarray(track, dtype=np.float32)
+    track = track[np.argsort(track[:, 0])]
+    near_count = min(3, track.shape[0])
+    near_lateral = float(np.median(track[:near_count, 1]))
+    side_threshold = max(
+        0.25 * float(expected_lane_width),
+        0.5 * float(minimum_lateral_separation),
+    )
+    if near_lateral <= -side_threshold:
+        right = track
+        left = track.copy()
+        left[:, 1] += float(expected_lane_width)
+    elif near_lateral >= side_threshold:
+        left = track
+        right = track.copy()
+        right[:, 1] -= float(expected_lane_width)
+    else:
+        return empty, empty.copy()
+    return (
+        np.ascontiguousarray(left, dtype=np.float32),
+        np.ascontiguousarray(right, dtype=np.float32),
+    )
+
+
 def fit_ground_boundary(
     points: np.ndarray,
     minimum_longitudinal_span: float = 0.40,
@@ -1224,13 +1332,38 @@ def _footprint_clearance(
     sine = math.sin(pose_yaw)
     points_x = pose_x + cosine * local_x - sine * local_y
     points_y = pose_y + sine * local_x + cosine * local_y
+    observed_start = max(corridor.left.x_min, corridor.right.x_min)
+    mean_observed_slope = 0.5 * (
+        corridor.left.slope_at(observed_start)
+        + corridor.right.slope_at(observed_start)
+    )
+    forward_turn_tangent = (
+        observed_start > float(footprint_front) + 0.10
+        and abs(math.atan(mean_observed_slope)) > math.radians(20.0)
+    )
+    observed = np.ones(points_x.shape, dtype=bool)
+    if (
+        abs(corridor.left.curvature) > 1e-6
+        or abs(corridor.right.curvature) > 1e-6
+        or forward_turn_tangent
+    ):
+        # A forward camera cannot establish curved ribbon geometry beneath or
+        # behind the body. Applying a curve, or a linear tangent fitted to a
+        # not-yet-reached bend, can invent a tape crossing during a turn.
+        # Parallel straight boundaries retain their reliable extrapolation.
+        observed = points_x >= observed_start
+        if not np.any(observed):
+            return math.inf
     left_clearance = np.asarray([
         corridor.left.y_at(x) for x in points_x.ravel()
     ]).reshape(points_x.shape) - points_y
     right_clearance = points_y - np.asarray([
         corridor.right.y_at(x) for x in points_x.ravel()
     ]).reshape(points_x.shape)
-    return float(min(np.min(left_clearance), np.min(right_clearance)))
+    return float(min(
+        np.min(left_clearance[observed]),
+        np.min(right_clearance[observed]),
+    ))
 
 
 def sample_unicycle_trajectory(
@@ -1298,8 +1431,10 @@ def guard_navigation_command(
     prediction_horizon: float = 0.80,
     max_forward_speed: float = 0.10,
     max_angular_speed: float = 0.80,
+    guidance_angular_z: Optional[float] = None,
+    guidance_weight: float = 0.0,
 ) -> FollowCommand:
-    """Bound a Nav2 command and reject any predicted ribbon crossing."""
+    """Fuse Nav2 with visual steering and reject a predicted tape crossing."""
     if corridor is None:
         return FollowCommand(0.0, 0.0, False, 'metric_boundaries_invalid')
     if linear_x < -1e-4:
@@ -1308,21 +1443,34 @@ def guard_navigation_command(
     bounded_angular = float(np.clip(
         angular_z, -max_angular_speed, max_angular_speed
     ))
-    if not command_stays_inside_corridor(
-        corridor,
-        bounded_linear,
-        bounded_angular,
-        footprint_front,
-        footprint_rear,
-        footprint_half_width,
-        safety_margin,
-        prediction_horizon,
-    ):
-        return FollowCommand(
-            0.0, 0.0, False, 'nav2_command_leaves_ribbon_corridor'
-        )
+    candidate_angular = [(bounded_angular, 'nav2_ribbon_guard')]
+    if guidance_angular_z is not None and guidance_weight > 0.0:
+        visual_angular = float(np.clip(
+            guidance_angular_z, -max_angular_speed, max_angular_speed
+        ))
+        weight = float(np.clip(guidance_weight, 0.0, 1.0))
+        blended = (1.0 - weight) * bounded_angular + weight * visual_angular
+        candidate_angular = [(blended, 'nav2_vision_guided')]
+        if not math.isclose(blended, visual_angular, abs_tol=1e-6):
+            candidate_angular.append((
+                visual_angular, 'nav2_vision_guided_recovery'
+            ))
+    for candidate, reason in candidate_angular:
+        if command_stays_inside_corridor(
+            corridor,
+            bounded_linear,
+            candidate,
+            footprint_front,
+            footprint_rear,
+            footprint_half_width,
+            safety_margin,
+            prediction_horizon,
+        ):
+            return FollowCommand(
+                bounded_linear, candidate, True, reason
+            )
     return FollowCommand(
-        bounded_linear, bounded_angular, True, 'nav2_ribbon_guard'
+        0.0, 0.0, False, 'nav2_command_leaves_ribbon_corridor'
     )
 
 
@@ -1480,3 +1628,128 @@ def terrain_corridor_is_clear(
         return False
     sampled = costs[rows, columns]
     return bool(np.all((sampled >= 0) & (sampled < maximum_cost)))
+
+
+def terrain_trajectory_status(
+    costs: np.ndarray,
+    resolution: float,
+    origin_x: float,
+    origin_y: float,
+    robot_x: float,
+    robot_y: float,
+    robot_yaw: float,
+    linear_x: float,
+    angular_z: float,
+    stop_distance: float,
+    footprint_front: float,
+    footprint_rear: float,
+    footprint_half_width: float,
+    maximum_cost: int = 70,
+    rotation_horizon: float = 0.80,
+) -> str:
+    """Classify a command sweep as clear, unknown, or blocked."""
+    costs = np.asarray(costs)
+    if costs.ndim != 2 or resolution <= 0.0:
+        return 'unknown'
+
+    front = max(0.0, float(footprint_front))
+    rear = max(0.0, float(footprint_rear))
+    half_width = max(0.0, float(footprint_half_width))
+    speed = max(0.0, float(linear_x))
+    center_distance = max(0.0, float(stop_distance) - front)
+    if speed > 1e-4:
+        duration = center_distance / speed
+    else:
+        duration = max(0.0, float(rotation_horizon))
+    yaw_change = abs(float(angular_z)) * duration
+    samples = max(
+        1,
+        int(math.ceil(center_distance / max(0.5 * resolution, 0.025))),
+        int(math.ceil(yaw_change / math.radians(4.0))),
+    )
+    times = np.linspace(0.0, duration, samples + 1)
+    yaw = float(angular_z) * times
+    if speed <= 1e-4:
+        pose_x = np.zeros_like(times)
+        pose_y = np.zeros_like(times)
+    elif abs(angular_z) < 1e-6:
+        pose_x = speed * times
+        pose_y = np.zeros_like(times)
+    else:
+        radius = speed / float(angular_z)
+        pose_x = radius * np.sin(yaw)
+        pose_y = radius * (1.0 - np.cos(yaw))
+
+    longitudinal = np.arange(-rear, front + resolution, resolution)
+    lateral = np.arange(
+        -half_width, half_width + resolution, resolution
+    )
+    local_x, local_y = np.meshgrid(longitudinal, lateral, indexing='xy')
+    saw_unknown = False
+    for path_x, path_y, path_yaw in zip(pose_x, pose_y, yaw):
+        heading = robot_yaw + float(path_yaw)
+        cosine = math.cos(heading)
+        sine = math.sin(heading)
+        center_x = (
+            robot_x + math.cos(robot_yaw) * float(path_x)
+            - math.sin(robot_yaw) * float(path_y)
+        )
+        center_y = (
+            robot_y + math.sin(robot_yaw) * float(path_x)
+            + math.cos(robot_yaw) * float(path_y)
+        )
+        world_x = center_x + cosine * local_x - sine * local_y
+        world_y = center_y + sine * local_x + cosine * local_y
+        columns = np.floor(
+            (world_x - origin_x) / resolution
+        ).astype(np.int64)
+        rows = np.floor((world_y - origin_y) / resolution).astype(np.int64)
+        valid = (
+            (rows >= 0) & (rows < costs.shape[0])
+            & (columns >= 0) & (columns < costs.shape[1])
+        )
+        if not np.all(valid):
+            saw_unknown = True
+        sampled = costs[rows[valid], columns[valid]]
+        if np.any(sampled >= maximum_cost):
+            return 'blocked'
+        if np.any(sampled < 0):
+            saw_unknown = True
+    return 'unknown' if saw_unknown else 'clear'
+
+
+def terrain_trajectory_is_clear(
+    costs: np.ndarray,
+    resolution: float,
+    origin_x: float,
+    origin_y: float,
+    robot_x: float,
+    robot_y: float,
+    robot_yaw: float,
+    linear_x: float,
+    angular_z: float,
+    stop_distance: float,
+    footprint_front: float,
+    footprint_rear: float,
+    footprint_half_width: float,
+    maximum_cost: int = 70,
+    rotation_horizon: float = 0.80,
+) -> bool:
+    """Return whether the complete command arc is observed and traversable."""
+    return terrain_trajectory_status(
+        costs,
+        resolution,
+        origin_x,
+        origin_y,
+        robot_x,
+        robot_y,
+        robot_yaw,
+        linear_x,
+        angular_z,
+        stop_distance,
+        footprint_front,
+        footprint_rear,
+        footprint_half_width,
+        maximum_cost,
+        rotation_horizon,
+    ) == 'clear'
