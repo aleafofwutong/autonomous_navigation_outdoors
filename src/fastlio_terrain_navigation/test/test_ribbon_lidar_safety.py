@@ -11,6 +11,8 @@ from fastlio_terrain_navigation.red_boundary_core import (
 )
 from fastlio_terrain_navigation.ribbon_lidar_safety import (
     avoid_obstacles,
+    filter_isolated_obstacle_returns,
+    filter_robot_footprint_returns,
     forward_obstacle_clearance,
     lidar_stamp_is_fresh,
     obstacle_sweep_clear,
@@ -93,6 +95,61 @@ def test_lidar_clock_domain_mismatch_is_rejected():
     assert not lidar_stamp_is_fresh(now + 1_000_000, now, 0.5)
     assert not lidar_stamp_is_fresh(0, now, 0.5)
     assert not lidar_stamp_is_fresh(now - 600_000_000, now, 0.5)
+
+
+def test_robot_body_returns_are_removed_before_obstacle_checks():
+    points = np.array([
+        [0.12, 0.00, 0.62],
+        [-0.30, 0.20, 0.35],
+        [0.60, 0.00, 0.40],
+        [0.10, 0.50, 0.40],
+    ], dtype=np.float32)
+
+    filtered = filter_robot_footprint_returns(
+        points, footprint_front=0.45, footprint_rear=0.45,
+        footprint_half_width=0.36,
+    )
+
+    assert np.allclose(filtered, points[2:])
+
+
+def test_isolated_lidar_noise_is_removed_but_obstacle_cluster_remains():
+    points = np.array([
+        [0.80, 0.00, 0.40],
+        [0.83, 0.02, 0.42],
+        [0.78, -0.03, 0.39],
+        [1.10, 0.20, 0.26],
+    ], dtype=np.float32)
+
+    filtered = filter_isolated_obstacle_returns(
+        points, radius=0.15, minimum_neighbors=3
+    )
+
+    assert filtered.shape == (3, 3)
+    assert np.allclose(filtered, points[:3])
+
+
+def test_too_few_lidar_returns_do_not_form_an_obstacle():
+    filtered = filter_isolated_obstacle_returns(
+        np.array([[1.0, 0.0, 0.3]], dtype=np.float32),
+        radius=0.15,
+        minimum_neighbors=3,
+    )
+
+    assert filtered.shape == (0, 3)
+
+
+def test_standoff_ignores_returns_behind_the_body_front():
+    points = np.array([
+        [0.12, 0.00, 0.62],
+        [1.20, 0.00, 0.40],
+    ], dtype=np.float32)
+
+    clearance = forward_obstacle_clearance(
+        points, corridor(), 0.45, 0.36, 0.20
+    )
+
+    assert math.isclose(clearance, 0.75, abs_tol=1e-5)
 
 
 def test_two_meter_standoff_measures_from_body_front():

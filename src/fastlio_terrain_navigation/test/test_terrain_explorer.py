@@ -120,6 +120,29 @@ def test_robot_inside_boundary_margin_can_retreat_to_safe_component():
     assert all(values[row][column] == 0 for _, _, row, column in candidates)
 
 
+def test_frontier_rounding_cannot_conflict_with_path_erosion():
+    values = [[-1] * 31 for _ in range(31)]
+    for row in range(3, 28):
+        for column in range(3, 28):
+            values[row][column] = 0
+    grid = make_grid(values)
+    robot_x, robot_y = _map_point(grid, 15, 15)
+
+    candidates = safe_frontier_candidates(
+        grid,
+        robot_x=robot_x,
+        robot_y=robot_y,
+        clearance_m=0.60,
+        obstacle_clearance_m=0.0,
+        path_clearance_m=0.55,
+    )
+
+    assert candidates
+    for _score, _distance, row, column in candidates:
+        distance_to_unknown = min(row - 2, column - 2, 28 - row, 28 - column)
+        assert distance_to_unknown == 7
+
+
 def test_frontier_exclusion_prevents_immediate_retry():
     values = [[-1] * 15 for _ in range(15)]
     for row in range(3, 12):

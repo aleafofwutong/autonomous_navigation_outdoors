@@ -7,6 +7,8 @@ import threading
 import time
 from datetime import datetime, timezone
 
+import cv2
+from cv_bridge import CvBridge, CvBridgeError
 from action_msgs.srv import CancelGoal
 from m1_terrain_strategy_switcher.msg import StrategyState
 from nav_msgs.msg import OccupancyGrid, Odometry
@@ -14,7 +16,7 @@ from rclpy.node import Node
 from rclpy.qos import (
     DurabilityPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data,
 )
-from sensor_msgs.msg import PointCloud2
+from sensor_msgs.msg import Image, PointCloud2
 from sensor_msgs_py import point_cloud2
 from std_msgs.msg import Bool, String
 from std_srvs.srv import SetBool, Trigger
@@ -152,7 +154,8 @@ class MonitorBridge(Node):
         for key in ('status.strategy_stale_timeout_s',
                     'status.exploration_stale_timeout_s',
                     'status.map_stale_timeout_s',
-                    'status.pose_stale_timeout_s'):
+                    'status.pose_stale_timeout_s',
+                    'status.camera_stale_timeout_s'):
             if not math.isfinite(c[key]) or c[key] <= 0:
                 raise ValueError('Invalid ' + key)
 
@@ -188,6 +191,8 @@ class MonitorBridge(Node):
         self.latest_elevation = None
         self.robot_pose = None
         self.robot_pose_received = None
+        self.latest_camera = None
+        self.cv_bridge = CvBridge()
 
         status_qos = QoSProfile(
             depth=1,
@@ -244,6 +249,12 @@ class MonitorBridge(Node):
             self._receive_robot_odometry,
             20,
         )
+        self.camera_sub = self.create_subscription(
+            Image,
+            c.get('ros.camera_topic', '/red_boundary/annotated_image'),
+            self._receive_camera,
+            qos_profile_sensor_data,
+        )
         self.command_gate_sub = self.create_subscription(
             Bool,
             c['ros.command_gate_status_topic'],
@@ -290,6 +301,36 @@ class MonitorBridge(Node):
     def _receive_elevation(self, msg):
         with self.lock:
             self.latest_elevation = (msg, time.monotonic())
+
+    def _receive_camera(self, msg):
+        with self.lock:
+            self.latest_camera = (msg, time.monotonic())
+
+    def camera_snapshot(self):
+        with self.lock:
+            record = self.latest_camera
+        if record is None:
+            return None
+        msg, received = record
+        age = max(0.0, time.monotonic() - received)
+        if age > float(self.config['status.camera_stale_timeout_s']):
+            return None
+        try:
+            frame = self.cv_bridge.imgmsg_to_cv2(msg, desired_encoding='bgr8')
+            encoded, jpeg = cv2.imencode(
+                '.jpg', frame, [cv2.IMWRITE_JPEG_QUALITY, 82]
+            )
+        except (CvBridgeError, TypeError, ValueError):
+            return None
+        if not encoded:
+            return None
+        return {
+            'jpeg': jpeg.tobytes(),
+            'frame_id': msg.header.frame_id,
+            'age_s': round(age, 2),
+            'width': int(frame.shape[1]),
+            'height': int(frame.shape[0]),
+        }
 
     def _receive_cloud(self, source, msg):
         with self.lock:

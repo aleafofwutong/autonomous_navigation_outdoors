@@ -9,6 +9,9 @@ from fastlio_terrain_navigation.gazebo_terrain_sensor import (
     add_gaussian_noise,
     points_in_sensor_range,
 )
+from fastlio_terrain_navigation.terrain_simulator import (
+    build_red_boundary_course_points,
+)
 from fastlio_terrain_navigation.terrain_mapping_core import (
     ElevationGrid,
     TerrainLimits,
@@ -96,6 +99,24 @@ def test_simulated_noise_can_be_disabled_and_rejects_negative_scale():
     assert not np.shares_memory(quiet, points)
     with pytest.raises(ValueError):
         add_gaussian_noise(points, -0.01, 0.0, np.random.default_rng(0))
+
+
+def test_red_boundary_course_cloud_contains_turn_ramp_and_no_outside_ground():
+    points = build_red_boundary_course_points(0.10)
+    assert np.any(
+        (points[:, 0] > 5.8) & (points[:, 0] < 6.2)
+        & (points[:, 1] > 3.8) & (points[:, 1] < 4.2)
+    )
+    ramp = points[
+        (points[:, 0] > 5.8) & (points[:, 0] < 6.2)
+        & (points[:, 1] > 10.9) & (points[:, 1] < 11.1)
+    ]
+    assert ramp.size
+    assert np.median(ramp[:, 2]) == pytest.approx(0.5, abs=0.06)
+    assert not np.any(
+        (points[:, 0] > -6.1) & (points[:, 0] < -5.9)
+        & (points[:, 1] > 1.4) & (points[:, 1] < 1.6)
+    )
 
 
 def test_ray_lidar_observes_ground_next_to_bounded_footprint_repair():

@@ -50,7 +50,67 @@ def terrain_height(x, y):
     return z
 
 
-def build_world_points(spacing):
+def red_boundary_course_height(x, y):
+    """Height of the ramp and upper deck in the red-ribbon course."""
+    x = np.asarray(x)
+    y = np.asarray(y)
+    in_course = (np.abs(x - 6.0) <= 1.5) & (y >= 9.0)
+    height = np.where(
+        in_course,
+        np.clip((y - 9.0) / 4.0, 0.0, 1.0),
+        0.0,
+    ).astype(np.float32)
+    return float(height) if height.ndim == 0 else height
+
+
+def build_red_boundary_course_points(spacing):
+    """Sample only the drivable ribbon corridor, including turn and ramp."""
+    spacing = float(spacing)
+
+    def rectangular_patch(x_min, x_max, y_min, y_max):
+        x_values = np.arange(x_min, x_max + 0.5 * spacing, spacing)
+        y_values = np.arange(y_min, y_max + 0.5 * spacing, spacing)
+        x_grid, y_grid = np.meshgrid(x_values, y_values)
+        return np.column_stack((
+            x_grid.ravel(),
+            y_grid.ravel(),
+            red_boundary_course_height(x_grid, y_grid).ravel(),
+        ))
+
+    incoming = rectangular_patch(-10.0, 2.0, -1.0, 1.0)
+    outgoing = rectangular_patch(5.0, 7.0, 4.0, 9.0)
+    ramp = rectangular_patch(5.0, 7.0, 9.0, 13.0)
+    platform = rectangular_patch(5.0, 7.0, 13.0, 21.0)
+
+    # The centerline turns left around (2, 4), from east to north. Sampling an
+    # annular sector preserves the two-metre corridor width at the bend.
+    radius_values = np.arange(3.0, 5.0 + 0.5 * spacing, spacing)
+    angular_step = max(spacing / 5.0, math.radians(0.5))
+    angles = np.arange(
+        -0.5 * math.pi, 0.0 + 0.5 * angular_step, angular_step
+    )
+    radius_grid, angle_grid = np.meshgrid(radius_values, angles)
+    turn_x = 2.0 + radius_grid * np.cos(angle_grid)
+    turn_y = 4.0 + radius_grid * np.sin(angle_grid)
+    turn = np.column_stack((
+        turn_x.ravel(), turn_y.ravel(), np.zeros(turn_x.size),
+    ))
+
+    points = np.vstack((incoming, turn, outgoing, ramp, platform))
+    # Joins overlap intentionally. Quantized de-duplication avoids biasing the
+    # elevation cells at those joins without eroding their measured coverage.
+    quantized = np.round(points[:, :2] / spacing).astype(np.int64)
+    _, unique_indices = np.unique(quantized, axis=0, return_index=True)
+    return np.ascontiguousarray(
+        points[np.sort(unique_indices)].astype(np.float32)
+    )
+
+
+def build_world_points(spacing, terrain_profile='demo'):
+    if terrain_profile == 'red_boundary_course':
+        return build_red_boundary_course_points(spacing)
+    if terrain_profile != 'demo':
+        raise ValueError('unknown terrain profile: ' + str(terrain_profile))
     coordinates = np.arange(-12.0, 12.0 + spacing, spacing)
     x, y = np.meshgrid(coordinates, coordinates)
     ground = np.column_stack((x.ravel(), y.ravel(), terrain_height(x, y).ravel()))

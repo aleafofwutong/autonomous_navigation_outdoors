@@ -3,6 +3,7 @@
 import math
 
 import numpy as np
+from scipy.spatial import cKDTree
 
 from .red_boundary_core import (
     FollowCommand,
@@ -19,6 +20,40 @@ def lidar_stamp_is_fresh(stamp_ns, now_ns, timeout_s):
     )
 
 
+def filter_robot_footprint_returns(
+    points, footprint_front, footprint_rear, footprint_half_width,
+):
+    """Remove lidar returns originating inside the robot body footprint."""
+    xyz = np.asarray(points, dtype=np.float32).reshape(-1, 3)
+    if not np.isfinite(xyz).all():
+        return np.ascontiguousarray(xyz)
+    inside_body = (
+        (xyz[:, 0] >= -float(footprint_rear))
+        & (xyz[:, 0] <= float(footprint_front))
+        & (np.abs(xyz[:, 1]) <= float(footprint_half_width))
+    )
+    return np.ascontiguousarray(xyz[~inside_body])
+
+
+def filter_isolated_obstacle_returns(points, radius, minimum_neighbors):
+    """Reject isolated range noise while retaining dense obstacle surfaces."""
+    xyz = np.asarray(points, dtype=np.float32).reshape(-1, 3)
+    required = max(1, int(minimum_neighbors))
+    if xyz.shape[0] < required or radius <= 0.0:
+        return (
+            np.empty((0, 3), dtype=np.float32)
+            if xyz.shape[0] < required
+            else np.ascontiguousarray(xyz)
+        )
+    if not np.isfinite(xyz).all():
+        return np.ascontiguousarray(xyz)
+    tree = cKDTree(xyz)
+    counts = tree.query_ball_point(
+        xyz, r=float(radius), return_length=True
+    )
+    return np.ascontiguousarray(xyz[np.asarray(counts) >= required])
+
+
 def forward_obstacle_clearance(
     points, corridor, footprint_front, footprint_half_width,
     obstacle_margin, maximum_distance=None,
@@ -29,7 +64,7 @@ def forward_obstacle_clearance(
     xyz = np.asarray(points, dtype=np.float32).reshape(-1, 3)
     if not np.isfinite(xyz).all():
         return -math.inf
-    ahead = xyz[:, 0] >= 0.0
+    ahead = xyz[:, 0] >= footprint_front
     if maximum_distance is not None:
         ahead &= xyz[:, 0] <= footprint_front + maximum_distance
     if not np.any(ahead):

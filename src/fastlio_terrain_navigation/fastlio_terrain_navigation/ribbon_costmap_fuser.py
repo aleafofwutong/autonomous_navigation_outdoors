@@ -8,7 +8,6 @@ from nav_msgs.msg import OccupancyGrid, Odometry
 import numpy as np
 import rclpy
 from rclpy.node import Node
-from rclpy.parameter import Parameter
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import PointCloud2
 from sensor_msgs_py import point_cloud2
@@ -34,13 +33,9 @@ class RibbonCostmapFuser(Node):
         self.declare_parameter(
             'perception_valid_topic', '/red_boundary/perception_valid'
         )
-        self.declare_parameter(
-            'additional_boundary_cloud_topics', Parameter.Type.STRING_ARRAY
-        )
-        self.declare_parameter(
-            'additional_perception_valid_topics', Parameter.Type.STRING_ARRAY
-        )
-        self.declare_parameter('source_mask_topics', Parameter.Type.STRING_ARRAY)
+        self.declare_parameter('additional_boundary_cloud_topics', [])
+        self.declare_parameter('additional_perception_valid_topics', [])
+        self.declare_parameter('source_mask_topics', [])
         self.declare_parameter('odometry_topic', '/terrain/odometry_3d')
         self.declare_parameter(
             'output_costmap_topic', '/terrain_map/ribbon_costmap'

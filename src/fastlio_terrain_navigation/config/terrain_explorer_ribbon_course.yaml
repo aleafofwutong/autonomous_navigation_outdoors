@@ -1,0 +1,43 @@
+terrain_explorer:
+  ros__parameters:
+    enabled: true
+    costmap_topic: /terrain_map/ribbon_costmap
+    odometry_topic: /terrain/odometry_3d
+    action_name: /navigate_to_pose
+    spin_action_name: /spin
+    # The road is two metres wide. Goals remain on the observed center corridor
+    # while leaving one padded body radius to unknown terrain or ribbon costs.
+    frontier_clearance_m: 0.60
+    obstacle_clearance_m: 0.55
+    path_clearance_m: 0.55
+    information_radius_m: 1.80
+    distance_penalty: 0.25
+    heading_penalty: 5.0
+    backtrack_penalty: 10.0
+    backtrack_angle_rad: 2.094
+    centerline_weight: 8.0
+    centerline_clearance_m: 0.95
+    min_goal_distance_m: 0.90
+    goal_replan_period_s: 1.0
+    goal_timeout_s: 120.0
+    goal_unsafe_confirmations: 4
+    action_response_timeout_s: 15.0
+    visited_goal_radius_m: 1.25
+    route_exclusion_radius_m: 0.80
+    route_sample_spacing_m: 0.40
+    max_route_history_points: 2000
+    failed_goal_radius_m: 1.80
+    stagnant_goal_radius_m: 2.20
+    failed_goal_cooldown_s: 300.0
+    min_map_gain_cells: 18
+    minimum_known_cells: 100
+    completion_confirmations: 6
+    completion_map_stability_cells: 18
+    max_cost: 70
+    bootstrap_scan_enabled: false
+    bootstrap_scan_yaw_step_rad: 1.5708
+    bootstrap_scan_max_turns: 0
+    bootstrap_scan_max_known_cells: 0
+    bootstrap_scan_time_allowance_s: 0.0
+    bootstrap_scan_timeout_s: 1.0
+    completion_recheck_period_s: 10.0

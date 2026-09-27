@@ -47,6 +47,7 @@ class GazeboTerrainSensor(Node):
         self.declare_parameter('sensor_range', 7.0)
         self.declare_parameter('cloud_period', 0.5)
         self.declare_parameter('surface_spacing', 0.10)
+        self.declare_parameter('terrain_profile', 'demo')
         self.declare_parameter('noise_xy_stddev', 0.06)
         self.declare_parameter('noise_z_stddev', 0.015)
         self.declare_parameter('noise_seed', -1)
@@ -56,7 +57,8 @@ class GazeboTerrainSensor(Node):
         seed = int(self.get_parameter('noise_seed').value)
         self.rng = np.random.default_rng(None if seed < 0 else seed)
         self.world_points = build_world_points(
-            float(self.get_parameter('surface_spacing').value)
+            float(self.get_parameter('surface_spacing').value),
+            str(self.get_parameter('terrain_profile').value),
         )
         self.x = 0.0
         self.y = 0.0

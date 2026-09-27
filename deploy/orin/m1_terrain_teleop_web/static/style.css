@@ -87,9 +87,34 @@ main {
   border-radius: 6px;
 }
 .safety-panel { grid-column: 1 / -1; }
+.camera-section,
 .terrain-section,
 .cloud-section { grid-column: 1 / -1; min-width: 0; padding-top: 10px; }
+.camera-section .section-heading,
 .terrain-section .section-heading { margin-bottom: 10px; }
+.camera-viewport {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  max-height: 620px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  background: #070a0d;
+}
+.camera-viewport img {
+  width: 100%;
+  height: 100%;
+  display: block;
+  object-fit: contain;
+}
+#camera-empty {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  color: var(--muted);
+  font-size: 13px;
+}
 .refresh-button {
   min-width: 92px;
   padding: 8px 12px;
@@ -310,6 +335,7 @@ footer {
   .notice { margin: 9px 16px 0; }
   main { grid-template-columns: 1fr; padding: 12px 16px 20px; }
   .safety-panel { grid-column: auto; }
+  .camera-section,
   .terrain-section,
   .cloud-section { grid-column: auto; }
   .terrain-layout { grid-template-columns: 1fr; min-height: 0; }

@@ -47,6 +47,8 @@ from .red_boundary_core import (
 from .registered_cloud_bridge import transform_xyz
 from .ribbon_lidar_safety import (
     avoid_obstacles,
+    filter_isolated_obstacle_returns,
+    filter_robot_footprint_returns,
     forward_obstacle_clearance,
     lidar_stamp_is_fresh,
     standoff_reached_or_latched,
@@ -246,6 +248,8 @@ class RedBoundaryFollower(Node):
         self.declare_parameter('lidar_obstacle_min_z', 0.12)
         self.declare_parameter('lidar_obstacle_max_z', 1.30)
         self.declare_parameter('lidar_obstacle_margin', 0.20)
+        self.declare_parameter('lidar_outlier_radius', 0.15)
+        self.declare_parameter('lidar_outlier_min_neighbors', 3)
         self.declare_parameter('lidar_prediction_horizon', 4.0)
         self.declare_parameter('obstacle_standoff_distance', 0.0)
         self.declare_parameter('standoff_reaction_margin', 0.10)
@@ -554,6 +558,17 @@ class RedBoundaryFollower(Node):
             (points[:, 2] >= minimum_z)
             & (points[:, 2] <= maximum_z)
         ])
+        obstacles = filter_robot_footprint_returns(
+            obstacles,
+            float(self.get_parameter('footprint_front').value),
+            float(self.get_parameter('footprint_rear').value),
+            float(self.get_parameter('footprint_half_width').value),
+        )
+        obstacles = filter_isolated_obstacle_returns(
+            obstacles,
+            float(self.get_parameter('lidar_outlier_radius').value),
+            int(self.get_parameter('lidar_outlier_min_neighbors').value),
+        )
         with self.lock:
             self.lidar_clouds[sensor] = (
                 obstacles, time.monotonic(), stamp_ns

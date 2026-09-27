@@ -21,7 +21,22 @@ def generate_launch_description():
         DeclareLaunchArgument('use_sim_time', default_value='false'),
         DeclareLaunchArgument('rviz', default_value='true'),
         DeclareLaunchArgument('exploration', default_value='false'),
+        DeclareLaunchArgument('explorer_enabled', default_value='true'),
         DeclareLaunchArgument('motion_enabled', default_value='false'),
+        DeclareLaunchArgument(
+            'robot_description_file',
+            default_value=(
+                package_share + '/urdf/x30_terrain.urdf.xacro'
+            ),
+        ),
+        DeclareLaunchArgument(
+            'mapper_params',
+            default_value=package_share + '/config/terrain_mapper.yaml',
+        ),
+        DeclareLaunchArgument(
+            'explorer_params',
+            default_value=package_share + '/config/terrain_explorer.yaml',
+        ),
         DeclareLaunchArgument(
             'guard_output_cmd_vel_topic',
             default_value='/navigation/dry_run/cmd_vel',
@@ -48,11 +63,29 @@ def generate_launch_description():
         DeclareLaunchArgument('camera_roll_deg', default_value='0.0'),
         DeclareLaunchArgument('camera_pitch_down_deg', default_value='0.0'),
         DeclareLaunchArgument('camera_yaw_deg', default_value='0.0'),
+        DeclareLaunchArgument('expected_lane_width', default_value='0.0'),
         DeclareLaunchArgument(
             'camera_pose_verified', default_value='false'
         ),
         DeclareLaunchArgument(
             'require_estop_heartbeat', default_value='true'
+        ),
+        DeclareLaunchArgument('max_forward_speed', default_value='0.10'),
+        DeclareLaunchArgument('lidar_obstacle_min_z', default_value='0.12'),
+        DeclareLaunchArgument(
+            'obstacle_standoff_distance', default_value='2.0'
+        ),
+        DeclareLaunchArgument(
+            'ribbon_observation_ttl_s', default_value='8.0'
+        ),
+        DeclareLaunchArgument(
+            'ribbon_clear_on_invalid', default_value='true'
+        ),
+        DeclareLaunchArgument(
+            'ribbon_fuse_straight_tracks', default_value='true'
+        ),
+        DeclareLaunchArgument(
+            'ribbon_pose_time_error_s', default_value='0.10'
         ),
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(terrain_launch),
@@ -61,6 +94,12 @@ def generate_launch_description():
                 'start_nav2': 'true',
                 'rviz': LaunchConfiguration('rviz'),
                 'exploration': LaunchConfiguration('exploration'),
+                'explorer_enabled': LaunchConfiguration('explorer_enabled'),
+                'robot_description_file': LaunchConfiguration(
+                    'robot_description_file'
+                ),
+                'mapper_params': LaunchConfiguration('mapper_params'),
+                'explorer_params': LaunchConfiguration('explorer_params'),
                 'input_cloud_topic': LaunchConfiguration(
                     'input_cloud_topic'
                 ),
@@ -76,7 +115,25 @@ def generate_launch_description():
             executable='ribbon_costmap_fuser',
             name='ribbon_costmap_fuser',
             output='screen',
-            parameters=[{'use_sim_time': use_sim_time}],
+            parameters=[{
+                'use_sim_time': use_sim_time,
+                'observation_ttl_s': ParameterValue(
+                    LaunchConfiguration('ribbon_observation_ttl_s'),
+                    value_type=float,
+                ),
+                'clear_on_invalid': ParameterValue(
+                    LaunchConfiguration('ribbon_clear_on_invalid'),
+                    value_type=bool,
+                ),
+                'fuse_straight_tracks': ParameterValue(
+                    LaunchConfiguration('ribbon_fuse_straight_tracks'),
+                    value_type=bool,
+                ),
+                'maximum_pose_time_error_s': ParameterValue(
+                    LaunchConfiguration('ribbon_pose_time_error_s'),
+                    value_type=float,
+                ),
+            }],
         ),
         Node(
             package='fastlio_terrain_navigation',
@@ -104,8 +161,18 @@ def generate_launch_description():
                     ),
                     'required_lidar_sensors': ['front'],
                     'use_lidar_guard': True,
-                    'max_forward_speed': 0.10,
-                    'obstacle_standoff_distance': 2.0,
+                    'max_forward_speed': ParameterValue(
+                        LaunchConfiguration('max_forward_speed'),
+                        value_type=float,
+                    ),
+                    'lidar_obstacle_min_z': ParameterValue(
+                        LaunchConfiguration('lidar_obstacle_min_z'),
+                        value_type=float,
+                    ),
+                    'obstacle_standoff_distance': ParameterValue(
+                        LaunchConfiguration('obstacle_standoff_distance'),
+                        value_type=float,
+                    ),
                     'nominal_speed': 0.10,
                     'minimum_tracking_speed': 0.10,
                     'ribbon_height': ParameterValue(
@@ -129,6 +196,10 @@ def generate_launch_description():
                     ),
                     'camera_yaw_deg': ParameterValue(
                         LaunchConfiguration('camera_yaw_deg'), value_type=float
+                    ),
+                    'expected_lane_width': ParameterValue(
+                        LaunchConfiguration('expected_lane_width'),
+                        value_type=float,
                     ),
                     'camera_pose_verified': ParameterValue(
                         LaunchConfiguration('camera_pose_verified'),

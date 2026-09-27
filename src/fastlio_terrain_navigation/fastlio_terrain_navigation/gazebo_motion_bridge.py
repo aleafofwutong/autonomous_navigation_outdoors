@@ -12,7 +12,7 @@ from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 
 from .geometry import quaternion_from_euler
-from .terrain_simulator import terrain_height
+from .terrain_simulator import red_boundary_course_height, terrain_height
 
 
 def request_has_timed_out(future, started_at, now, timeout_s):
@@ -23,14 +23,6 @@ def request_has_timed_out(future, started_at, now, timeout_s):
         and started_at is not None
         and now - started_at > timeout_s
     )
-
-
-def red_boundary_course_height(x, y):
-    """Height of the straight ramp and platform in the ribbon course."""
-    in_course = abs(float(x) - 6.0) <= 1.5 and float(y) >= 9.0
-    if not in_course:
-        return 0.0
-    return float(np.clip((float(y) - 9.0) / 4.0, 0.0, 1.0))
 
 
 def terrain_pose(x, y, yaw, sample=0.08, height_function=terrain_height):

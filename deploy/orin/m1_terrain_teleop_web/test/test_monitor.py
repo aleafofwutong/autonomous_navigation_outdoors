@@ -86,6 +86,12 @@ class FakeBridge:
                            'qx': 0.0, 'qy': 0.0, 'qz': 0.0, 'qw': 1.0},
         }
 
+    def camera_snapshot(self):
+        return {
+            'jpeg': b'jpeg-data', 'frame_id': 'front_camera',
+            'age_s': 0.1, 'width': 640, 'height': 480,
+        }
+
 
 @pytest.fixture
 def app_client():
@@ -155,7 +161,8 @@ def test_http_is_read_only_and_exposes_monitor_health(app_client):
     client, _ = app_client
     for endpoint in ('/', '/app.js', '/style.css', '/pointcloud_viewer.js',
                      '/terrain_viewer.js', '/vendor/three.module.min.js',
-                     '/api/status', '/api/health', '/api/elevation-map'):
+                     '/api/status', '/api/health', '/api/elevation-map',
+                     '/api/camera-frame'):
         assert client.get(endpoint).status_code == 200
     health = client.get('/api/health').json()
     assert health['mode'] == 'DISPLAY_NAVIGATION_ESTOP'
@@ -188,6 +195,17 @@ def test_elevation_map_is_an_explicit_read_only_snapshot(app_client):
     assert terrain['robot_pose']['x'] == pytest.approx(0.2)
     assert response.headers['cache-control'] == 'no-store'
     assert client.post('/api/elevation-map').status_code == 405
+
+
+def test_camera_frame_is_a_read_only_jpeg_snapshot(app_client):
+    client, _ = app_client
+    response = client.get('/api/camera-frame')
+    assert response.status_code == 200
+    assert response.content == b'jpeg-data'
+    assert response.headers['content-type'] == 'image/jpeg'
+    assert response.headers['x-camera-frame'] == 'front_camera'
+    assert response.headers['x-camera-size'] == '640x480'
+    assert client.post('/api/camera-frame').status_code == 405
 
 
 def test_odometry_pose_keeps_3d_position_and_orientation():
@@ -268,6 +286,7 @@ def test_frontend_has_only_navigation_and_estop_controls():
     assert 'id="btn-cloud"' in html
     assert 'id="btn-terrain-map"' in html
     assert 'id="terrain-viewport"' in html
+    assert 'id="camera-frame"' in html
     assert '急停' in html
     for forbidden in ('↑ 前进', '↓ 后退', '← 左移', '→ 右移',
                       '启用键盘控制', '恢复急停', 'btn-arm', 'btn-scale',
@@ -279,6 +298,7 @@ def test_frontend_has_only_navigation_and_estop_controls():
     assert 'set_navigation' in javascript
     assert 'point_to_point' in javascript
     assert '/api/elevation-map' in javascript
+    assert '/api/camera-frame' in javascript
 
 
 def test_runtime_source_has_no_velocity_publisher():

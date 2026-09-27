@@ -42,8 +42,10 @@ assert.match(html, /id="target-robot"/);
 assert.match(html, /id="btn-cloud"/);
 assert.match(html, /id="btn-terrain-map"/);
 assert.match(html, /id="terrain-viewport"/);
+assert.match(html, /id="camera-frame"/);
 assert.match(javascript, /api\/pointcloud/);
 assert.match(javascript, /api\/elevation-map/);
+assert.match(javascript, /api\/camera-frame/);
 for (const forbidden of ["↑ 前进", "↓ 后退", "启用键盘控制", "恢复急停", "btn-arm", "data-key="]) {
   assert.equal(html.includes(forbidden), false);
 }

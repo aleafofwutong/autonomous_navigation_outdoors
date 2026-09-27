@@ -18,7 +18,41 @@ def test_combined_launch_is_fail_closed_and_routes_nav2_through_guard():
     assert "'costmap_topic': fused_costmap_topic" in source
     assert "'command_mode': 'nav2_guard'" in source
     assert "'required_lidar_sensors': ['front']" in source
-    assert "'obstacle_standoff_distance': 2.0" in source
+    assert "'obstacle_standoff_distance', default_value='2.0'" in source
+    assert "'lidar_obstacle_min_z', default_value='0.12'" in source
+    assert "'ribbon_pose_time_error_s', default_value='0.10'" in source
+    assert "DeclareLaunchArgument('explorer_enabled'" in source
+    assert "'explorer_enabled': LaunchConfiguration('explorer_enabled')" in source
+    assert "'mapper_params': LaunchConfiguration('mapper_params')" in source
+    assert "'explorer_params': LaunchConfiguration('explorer_params')" in source
+
+
+def test_gazebo_course_combines_camera_lidar_mapping_and_guarded_exploration():
+    source = (
+        PACKAGE_ROOT / 'launch' / 'gazebo_ribbon_exploration.launch.py'
+    ).read_text(encoding='utf-8')
+
+    assert "worlds/red_boundary_course.world" in source
+    assert "'terrain_profile': 'red_boundary_course'" in source
+    assert "'image_topic': '/red_boundary_camera/image_raw'" in source
+    assert "'front_lidar_topic': '/gazebo/points'" in source
+    assert "'exploration': 'true'" in source
+    assert "'motion_enabled': 'true'" in source
+    assert "'ribbon_clear_on_invalid': 'false'" in source
+    assert "'ribbon_pose_time_error_s': '0.50'" in source
+    assert "'lidar_obstacle_min_z': '0.25'" in source
+    assert "'/navigation/sim/dry_run/cmd_vel'" in source
+
+
+def test_single_camera_fuser_optional_topic_lists_have_empty_defaults():
+    source = (
+        PACKAGE_ROOT / 'fastlio_terrain_navigation'
+        / 'ribbon_costmap_fuser.py'
+    ).read_text(encoding='utf-8')
+
+    assert "declare_parameter('additional_boundary_cloud_topics', [])" in source
+    assert "declare_parameter('additional_perception_valid_topics', [])" in source
+    assert "declare_parameter('source_mask_topics', [])" in source
 
 
 def test_nav2_costmap_source_is_remappable_for_ribbon_overlay():

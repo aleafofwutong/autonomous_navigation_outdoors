@@ -30,14 +30,12 @@ def generate_launch_description():
             'python_executable', default_value=sys.executable),
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(os.path.join(
-                terrain, 'launch/gazebo_terrain_demo.launch.py')),
+                terrain, 'launch/gazebo_ribbon_exploration.launch.py')),
             launch_arguments={
                 'gui': LaunchConfiguration('gui'),
                 'rviz': LaunchConfiguration('rviz'),
-                'exploration': 'true',
                 'explorer_enabled': 'false',
                 'web_control': 'true',
-                'output_cmd_vel_topic': '/navigation/sim/dry_run/cmd_vel',
             }.items(),
         ),
         IncludeLaunchDescription(

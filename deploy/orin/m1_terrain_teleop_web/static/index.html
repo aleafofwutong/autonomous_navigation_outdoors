@@ -100,9 +100,21 @@
     </dl>
   </section>
 
+  <section class="camera-section" aria-labelledby="camera-title">
+    <div class="section-heading">
+      <div><span class="section-index">03</span><h2 id="camera-title">头部相机</h2></div>
+      <span id="camera-live" class="live-dot">WAITING</span>
+    </div>
+    <div class="camera-viewport" role="img" aria-label="彩带边界与规划路径相机画面">
+      <img id="camera-frame" alt="彩带边界与规划路径叠加画面" hidden>
+      <span id="camera-empty">等待相机标注画面</span>
+    </div>
+    <div id="camera-meta" class="cloud-meta">--</div>
+  </section>
+
   <section class="terrain-section" aria-labelledby="terrain-view-title">
     <div class="section-heading">
-      <div><span class="section-index">03</span><h2 id="terrain-view-title">2.5D 高程图</h2></div>
+      <div><span class="section-index">04</span><h2 id="terrain-view-title">2.5D 高程图</h2></div>
       <button id="btn-terrain-map" class="refresh-button" type="button">刷新地图</button>
     </div>
     <div class="terrain-layout">
@@ -132,7 +144,7 @@
 
   <section class="cloud-section" aria-labelledby="cloud-title">
     <div class="section-heading">
-      <div><span class="section-index">04</span><h2 id="cloud-title">三维点云</h2></div>
+      <div><span class="section-index">05</span><h2 id="cloud-title">三维点云</h2></div>
       <div class="cloud-actions">
         <select id="cloud-source" aria-label="点云来源">
           <option value="registered">01 时间配准</option>
@@ -152,7 +164,7 @@
   <section class="panel safety-panel" aria-labelledby="safety-title">
     <div class="section-heading">
       <div>
-        <span class="section-index">05</span>
+        <span class="section-index">06</span>
         <h2 id="safety-title">安全回路</h2>
       </div>
       <span class="safety-lock">ONE-WAY</span>

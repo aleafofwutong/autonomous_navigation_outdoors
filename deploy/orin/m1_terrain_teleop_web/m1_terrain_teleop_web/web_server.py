@@ -6,7 +6,7 @@ import json
 import uuid
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 
 
 def create_app(bridge, static):
@@ -21,7 +21,7 @@ def create_app(bridge, static):
         response.headers['X-Content-Type-Options'] = 'nosniff'
         response.headers['Content-Security-Policy'] = (
             "default-src 'self'; script-src 'self'; style-src 'self'; "
-            "connect-src 'self'; frame-ancestors 'none'")
+            "connect-src 'self'; img-src 'self' blob:; frame-ancestors 'none'")
         return response
 
     @app.get('/')
@@ -75,6 +75,23 @@ def create_app(bridge, static):
             return JSONResponse({'detail': 'ELEVATION_MAP_UNAVAILABLE'},
                                 status_code=503)
         return terrain
+
+    @app.get('/api/camera-frame')
+    def camera_frame():
+        frame = bridge.camera_snapshot()
+        if frame is None:
+            return JSONResponse({'detail': 'CAMERA_FRAME_UNAVAILABLE'},
+                                status_code=503)
+        return Response(
+            content=frame['jpeg'],
+            media_type='image/jpeg',
+            headers={
+                'X-Camera-Frame': frame['frame_id'],
+                'X-Camera-Age': str(frame['age_s']),
+                'X-Camera-Size': '%dx%d' % (
+                    frame['width'], frame['height']),
+            },
+        )
 
     @app.get('/api/health')
     def health():

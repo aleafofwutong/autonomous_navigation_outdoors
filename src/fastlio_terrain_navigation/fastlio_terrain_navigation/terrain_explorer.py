@@ -200,8 +200,18 @@ def safe_frontier_candidates(
     path_clearance = max(
         0, int(math.ceil(path_clearance_m / resolution))
     )
+    # A frontier goal is part of the traversable path, so it must survive the
+    # same unknown-space erosion as every intermediate path cell.  Metric
+    # values that differ slightly can round up to the same grid-cell radius
+    # (for example 0.60 m and 0.55 m at 0.10 m/cell).  Select the next safe
+    # ring in that case instead of making the candidate predicates mutually
+    # exclusive.
+    candidate_clearance = max(
+        frontier_clearance,
+        path_clearance + 1 if path_clearance > 0 else frontier_clearance,
+    )
     unknown_distance = _distance_field(
-        unknown, max(frontier_clearance, path_clearance)
+        unknown, candidate_clearance
     )
     occupied_distance = _distance_field(
         costs >= max_cost, max(obstacle_clearance, path_clearance)
@@ -257,7 +267,7 @@ def safe_frontier_candidates(
     candidate_mask = (
         safe_free
         & (reachable >= 0)
-        & (unknown_distance == frontier_clearance)
+        & (unknown_distance == candidate_clearance)
     )
     if obstacle_clearance > 0:
         candidate_mask &= (
@@ -269,7 +279,7 @@ def safe_frontier_candidates(
     integral = np.pad(unknown_values, ((1, 0), (1, 0)))
     integral = integral.cumsum(axis=0).cumsum(axis=1)
     information_radius = max(
-        frontier_clearance + 1,
+        candidate_clearance + 1,
         int(math.ceil(information_radius_m / resolution)),
     )
     candidates: List[Candidate] = []

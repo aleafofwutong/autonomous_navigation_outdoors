@@ -50,6 +50,9 @@ if (typeof document !== "undefined") {
   let terrainAutoRequested = false;
   let terrainViewer = null;
   let terrainFrame = null;
+  let cameraPending = false;
+  let cameraObjectUrl = null;
+  let cameraAvailable = false;
 
   const send = payload => {
     if (socket?.readyState === WebSocket.OPEN) {
@@ -158,6 +161,8 @@ if (typeof document !== "undefined") {
     text("pose-pitch", MonitorModel.degrees(pose?.pitch_rad));
     text("pose-yaw", MonitorModel.degrees(pose?.yaw_rad));
     text("pose-age", MonitorModel.number(snapshot?.robot_pose?.age_s, 1, " s"));
+    text("camera-live", cameraAvailable ? "LIVE" : "WAITING");
+    $("camera-live").className = `live-dot ${cameraAvailable ? "live" : ""}`;
     if (terrainViewer) {
       terrainViewer.setPose(poseLive && (!terrainFrame || pose.frame_id === terrainFrame)
         ? pose : null);
@@ -248,6 +253,43 @@ if (typeof document !== "undefined") {
       text("terrain-meta", error.message);
     } finally {
       terrainPending = false;
+      render();
+    }
+  }
+
+  async function requestCameraFrame() {
+    if (cameraPending || socket?.readyState !== WebSocket.OPEN) return;
+    cameraPending = true;
+    try {
+      const response = await fetch(`/api/camera-frame?t=${Date.now()}`, {
+        cache: "no-store"
+      });
+      if (!response.ok) {
+        cameraAvailable = false;
+        text("camera-meta", response.status === 503 ? "等待相机数据" : `HTTP ${response.status}`);
+        return;
+      }
+      const blob = await response.blob();
+      const nextUrl = URL.createObjectURL(blob);
+      const image = $("camera-frame");
+      const previousUrl = cameraObjectUrl;
+      image.onload = () => {
+        if (previousUrl) URL.revokeObjectURL(previousUrl);
+      };
+      image.src = nextUrl;
+      image.hidden = false;
+      cameraObjectUrl = nextUrl;
+      cameraAvailable = true;
+      $("camera-empty")?.remove();
+      const frame = response.headers.get("X-Camera-Frame") || "--";
+      const size = response.headers.get("X-Camera-Size") || "--";
+      const age = Number(response.headers.get("X-Camera-Age"));
+      text("camera-meta", `彩带边界 + 规划路径 · ${frame} · ${size} · ${MonitorModel.number(age, 2, " s")}`);
+    } catch (_error) {
+      cameraAvailable = false;
+      text("camera-meta", "相机链路不可用");
+    } finally {
+      cameraPending = false;
       render();
     }
   }
@@ -364,5 +406,6 @@ if (typeof document !== "undefined") {
 
   setInterval(() => send({type: "heartbeat"}), 500);
   setInterval(render, 500);
+  setInterval(requestCameraFrame, 1000);
   connect();
 }
