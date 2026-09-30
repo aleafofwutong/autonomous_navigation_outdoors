@@ -124,9 +124,12 @@ def avoid_obstacles(
     command, corridor, points, front=0.45, rear=0.45,
     half_width=0.36, boundary_margin=0.18,
     obstacle_margin=0.20, horizon=4.0, max_angular_speed=0.8,
+    rotation_horizon=0.35,
 ):
     """Try bounded steering only when the current ribbon command is blocked."""
-    if not command.safe or command.linear_x <= 0.0:
+    if not command.safe or (
+        command.linear_x <= 0.0 and abs(command.angular_z) <= 1e-6
+    ):
         return command
     if corridor is None or points is None:
         return FollowCommand(0.0, 0.0, False, 'lidar_unavailable')
@@ -143,20 +146,27 @@ def avoid_obstacles(
         np.sum(points[:, :2] ** 2, axis=1) <= relevant_range ** 2
     ]
 
+    sweep_horizon = (
+        max(0.05, float(rotation_horizon))
+        if command.linear_x <= 0.0 else horizon
+    )
+
     def is_clear(angular):
         return (
             command_stays_inside_corridor(
                 corridor, command.linear_x, angular, front, rear,
-                half_width, boundary_margin, horizon,
+                half_width, boundary_margin, sweep_horizon,
             )
             and obstacle_sweep_clear(
                 points, command.linear_x, angular, front, rear,
-                half_width, obstacle_margin, horizon,
+                half_width, obstacle_margin, sweep_horizon,
             )
         )
 
     if is_clear(command.angular_z):
         return command
+    if command.linear_x <= 0.0:
+        return FollowCommand(0.0, 0.0, False, 'lidar_obstacle_stop')
     for deviation in (0.15, 0.30, 0.45, 0.60):
         for sign in (1.0, -1.0):
             angular = command.angular_z + sign * deviation

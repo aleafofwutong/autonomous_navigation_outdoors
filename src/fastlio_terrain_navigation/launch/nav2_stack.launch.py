@@ -5,6 +5,7 @@ from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
+from launch_ros.parameter_descriptions import ParameterValue
 from nav2_common.launch import RewrittenYaml
 
 
@@ -24,6 +25,11 @@ def generate_launch_description():
     namespace = LaunchConfiguration('namespace')
     output_cmd_vel_topic = LaunchConfiguration('output_cmd_vel_topic')
     costmap_topic = LaunchConfiguration('costmap_topic')
+    max_linear_speed = LaunchConfiguration('max_linear_speed')
+    min_linear_speed = LaunchConfiguration('min_linear_speed')
+    linear_velocity_std = LaunchConfiguration('linear_velocity_std')
+    max_angular_speed = LaunchConfiguration('max_angular_speed')
+    min_angular_speed = LaunchConfiguration('min_angular_speed')
     configured_params = RewrittenYaml(
         source_file=params_file,
         root_key=namespace,
@@ -53,13 +59,43 @@ def generate_launch_description():
         DeclareLaunchArgument(
             'costmap_topic', default_value='/terrain_map/costmap'
         ),
+        DeclareLaunchArgument('max_linear_speed', default_value='0.16'),
+        DeclareLaunchArgument('min_linear_speed', default_value='-0.08'),
+        DeclareLaunchArgument('linear_velocity_std', default_value='0.08'),
+        DeclareLaunchArgument('max_angular_speed', default_value='0.42'),
+        DeclareLaunchArgument('min_angular_speed', default_value='-0.42'),
         Node(
             package='nav2_controller',
             executable='controller_server',
             name='controller_server',
             namespace=namespace,
             output='screen',
-            parameters=common_parameters,
+            parameters=common_parameters + [{
+                'FollowPath.vx_max': ParameterValue(
+                    max_linear_speed, value_type=float
+                ),
+                'FollowPath.vx_min': ParameterValue(
+                    min_linear_speed, value_type=float
+                ),
+                'FollowPath.vx_std': ParameterValue(
+                    linear_velocity_std, value_type=float
+                ),
+                'FollowPath.wz_max': ParameterValue(
+                    max_angular_speed, value_type=float
+                ),
+                'DWB.max_vel_x': ParameterValue(
+                    max_linear_speed, value_type=float
+                ),
+                'DWB.min_vel_x': ParameterValue(
+                    min_linear_speed, value_type=float
+                ),
+                'DWB.max_speed_xy': ParameterValue(
+                    max_linear_speed, value_type=float
+                ),
+                'DWB.max_vel_theta': ParameterValue(
+                    max_angular_speed, value_type=float
+                ),
+            }],
             remappings=[
                 ('cmd_vel', 'cmd_vel_nav'),
                 ('/terrain_map/costmap', costmap_topic),
@@ -116,7 +152,14 @@ def generate_launch_description():
             name='velocity_smoother',
             namespace=namespace,
             output='screen',
-            parameters=common_parameters,
+            parameters=common_parameters + [{
+                'max_velocity': [
+                    max_linear_speed, 0.0, max_angular_speed
+                ],
+                'min_velocity': [
+                    min_linear_speed, 0.0, min_angular_speed
+                ],
+            }],
             remappings=[
                 ('cmd_vel', 'cmd_vel_nav'),
                 ('cmd_vel_smoothed', output_cmd_vel_topic),

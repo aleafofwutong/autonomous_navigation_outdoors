@@ -80,6 +80,17 @@ def test_clear_and_invalid_cloud_data():
     assert not avoid_obstacles(command, corridor(), None).safe
 
 
+def test_in_place_recovery_is_checked_against_lidar_sweep():
+    command = FollowCommand(0.0, 0.35, True, 'terrain_rotation_recovery')
+    clear = np.empty((0, 3), dtype=np.float32)
+    obstacle = np.array([[0.48, 0.38, 0.4]], dtype=np.float32)
+
+    assert avoid_obstacles(command, corridor(), clear).safe
+    blocked = avoid_obstacles(command, corridor(), obstacle)
+    assert not blocked.safe
+    assert blocked.reason == 'lidar_obstacle_stop'
+
+
 def test_distant_obstacles_cannot_enter_four_second_sweep():
     command = FollowCommand(0.10, 0.0, True, 'tracking_metric_corridor')
     distant_points = np.full((20000, 3), (5.0, 0.0, 0.4))

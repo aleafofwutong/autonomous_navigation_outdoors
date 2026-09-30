@@ -65,6 +65,7 @@ def generate_launch_description():
             'initial_yaw': 0.0,
             'flat_terrain': False,
             'terrain_profile': 'red_boundary_course',
+            'max_linear_speed': 1.0,
         }],
     )
 
@@ -120,11 +121,38 @@ def generate_launch_description():
                 'expected_lane_width': '2.0',
                 'camera_pose_verified': 'true',
                 'require_estop_heartbeat': 'false',
-                'max_forward_speed': '0.30',
+                'max_forward_speed': '1.0',
+                'nav2_max_linear_speed': '1.0',
+                # Head-camera guarding cannot verify reverse motion. Do not
+                # let MPPI spend samples on commands the safety gate rejects.
+                'nav2_min_linear_speed': '0.0',
+                'nav2_linear_velocity_std': '0.50',
+                'nav2_max_angular_speed': '0.80',
+                'nav2_min_angular_speed': '-0.80',
                 'nav2_vision_steering_weight': '0.85',
+                'allow_visual_continuation_on_nav_timeout': 'true',
+                'visual_continuation_speed': '0.30',
+                # Reach the requested 1 m/s on a verified straight corridor,
+                # while leaving MPPI in full control near bends and goals.
+                'straight_cruise_speed': '1.0',
+                'straight_cruise_min_input_speed': '0.60',
+                'straight_cruise_max_angular_speed': '0.06',
+                'straight_cruise_max_curvature': '0.05',
+                'straight_cruise_max_heading_error': '0.08',
+                'straight_cruise_max_center_offset': '0.10',
                 'terrain_timeout_s': '2.0',
                 'allow_camera_lidar_unknown_progress': 'true',
-                'unknown_progress_speed': '0.12',
+                'unknown_progress_speed': '1.0',
+                'prediction_horizon': '1.25',
+                # The 2 m course leaves 16-17 cm at the body corner while
+                # entering the bend. Terrain/ribbon footprint collision stays
+                # fail-closed; this margin only removes a premature soft stop.
+                'boundary_safety_margin': '0.10',
+                'terrain_stop_distance': '0.80',
+                'allow_terrain_rotation_recovery': 'true',
+                'terrain_rotation_recovery_horizon': '0.35',
+                'terrain_rotation_recovery_max_angular_speed': '0.35',
+                'standoff_reaction_margin': '0.25',
                 'metric_recovery_history_s': '2.5',
                 'metric_history_duration_s': '120.0',
                 'lidar_timeout_s': '1.5',
@@ -149,7 +177,10 @@ def generate_launch_description():
             name='simulation_command_gate',
             output='screen',
             condition=IfCondition(LaunchConfiguration('web_control')),
-            parameters=[{'use_sim_time': True}],
+            parameters=[{
+                'use_sim_time': True,
+                'max_linear_mps': 1.0,
+            }],
         ),
         spawn_x30,
         Node(

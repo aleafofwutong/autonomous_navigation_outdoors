@@ -71,14 +71,60 @@ def generate_launch_description():
             'require_estop_heartbeat', default_value='true'
         ),
         DeclareLaunchArgument('max_forward_speed', default_value='0.10'),
+        DeclareLaunchArgument('nav2_max_linear_speed', default_value='0.16'),
+        DeclareLaunchArgument('nav2_min_linear_speed', default_value='-0.08'),
+        DeclareLaunchArgument('nav2_linear_velocity_std', default_value='0.08'),
+        DeclareLaunchArgument('nav2_max_angular_speed', default_value='0.42'),
+        DeclareLaunchArgument('nav2_min_angular_speed', default_value='-0.42'),
         DeclareLaunchArgument(
             'nav2_vision_steering_weight', default_value='0.70'
+        ),
+        DeclareLaunchArgument(
+            'allow_visual_continuation_on_nav_timeout',
+            default_value='false',
+        ),
+        DeclareLaunchArgument(
+            'visual_continuation_speed', default_value='0.10'
+        ),
+        DeclareLaunchArgument('straight_cruise_speed', default_value='0.0'),
+        DeclareLaunchArgument(
+            'straight_cruise_min_input_speed', default_value='0.0'
+        ),
+        DeclareLaunchArgument(
+            'straight_cruise_max_angular_speed', default_value='0.0'
+        ),
+        DeclareLaunchArgument(
+            'straight_cruise_max_curvature', default_value='0.0'
+        ),
+        DeclareLaunchArgument(
+            'straight_cruise_max_heading_error', default_value='0.0'
+        ),
+        DeclareLaunchArgument(
+            'straight_cruise_max_center_offset', default_value='0.0'
         ),
         DeclareLaunchArgument('terrain_timeout_s', default_value='1.0'),
         DeclareLaunchArgument(
             'allow_camera_lidar_unknown_progress', default_value='false'
         ),
         DeclareLaunchArgument('unknown_progress_speed', default_value='0.10'),
+        DeclareLaunchArgument('prediction_horizon', default_value='0.80'),
+        DeclareLaunchArgument(
+            'boundary_safety_margin', default_value='0.18'
+        ),
+        DeclareLaunchArgument('terrain_stop_distance', default_value='0.80'),
+        DeclareLaunchArgument(
+            'allow_terrain_rotation_recovery', default_value='false'
+        ),
+        DeclareLaunchArgument(
+            'terrain_rotation_recovery_horizon', default_value='0.35'
+        ),
+        DeclareLaunchArgument(
+            'terrain_rotation_recovery_max_angular_speed',
+            default_value='0.35',
+        ),
+        DeclareLaunchArgument(
+            'standoff_reaction_margin', default_value='0.10'
+        ),
         DeclareLaunchArgument(
             'metric_recovery_history_s', default_value='2.0'
         ),
@@ -129,6 +175,21 @@ def generate_launch_description():
                 ),
                 'output_cmd_vel_topic': nav_command_topic,
                 'costmap_topic': fused_costmap_topic,
+                'nav2_max_linear_speed': LaunchConfiguration(
+                    'nav2_max_linear_speed'
+                ),
+                'nav2_min_linear_speed': LaunchConfiguration(
+                    'nav2_min_linear_speed'
+                ),
+                'nav2_linear_velocity_std': LaunchConfiguration(
+                    'nav2_linear_velocity_std'
+                ),
+                'nav2_max_angular_speed': LaunchConfiguration(
+                    'nav2_max_angular_speed'
+                ),
+                'nav2_min_angular_speed': LaunchConfiguration(
+                    'nav2_min_angular_speed'
+                ),
             }.items(),
         ),
         Node(
@@ -191,6 +252,50 @@ def generate_launch_description():
                         LaunchConfiguration('nav2_vision_steering_weight'),
                         value_type=float,
                     ),
+                    'allow_visual_continuation_on_nav_timeout': ParameterValue(
+                        LaunchConfiguration(
+                            'allow_visual_continuation_on_nav_timeout'
+                        ),
+                        value_type=bool,
+                    ),
+                    'visual_continuation_speed': ParameterValue(
+                        LaunchConfiguration('visual_continuation_speed'),
+                        value_type=float,
+                    ),
+                    'straight_cruise_speed': ParameterValue(
+                        LaunchConfiguration('straight_cruise_speed'),
+                        value_type=float,
+                    ),
+                    'straight_cruise_min_input_speed': ParameterValue(
+                        LaunchConfiguration(
+                            'straight_cruise_min_input_speed'
+                        ),
+                        value_type=float,
+                    ),
+                    'straight_cruise_max_angular_speed': ParameterValue(
+                        LaunchConfiguration(
+                            'straight_cruise_max_angular_speed'
+                        ),
+                        value_type=float,
+                    ),
+                    'straight_cruise_max_curvature': ParameterValue(
+                        LaunchConfiguration(
+                            'straight_cruise_max_curvature'
+                        ),
+                        value_type=float,
+                    ),
+                    'straight_cruise_max_heading_error': ParameterValue(
+                        LaunchConfiguration(
+                            'straight_cruise_max_heading_error'
+                        ),
+                        value_type=float,
+                    ),
+                    'straight_cruise_max_center_offset': ParameterValue(
+                        LaunchConfiguration(
+                            'straight_cruise_max_center_offset'
+                        ),
+                        value_type=float,
+                    ),
                     'terrain_timeout_s': ParameterValue(
                         LaunchConfiguration('terrain_timeout_s'),
                         value_type=float,
@@ -203,6 +308,42 @@ def generate_launch_description():
                     ),
                     'unknown_progress_speed': ParameterValue(
                         LaunchConfiguration('unknown_progress_speed'),
+                        value_type=float,
+                    ),
+                    'prediction_horizon': ParameterValue(
+                        LaunchConfiguration('prediction_horizon'),
+                        value_type=float,
+                    ),
+                    'boundary_safety_margin': ParameterValue(
+                        LaunchConfiguration('boundary_safety_margin'),
+                        value_type=float,
+                    ),
+                    'terrain_stop_distance': ParameterValue(
+                        LaunchConfiguration('terrain_stop_distance'),
+                        value_type=float,
+                    ),
+                    'allow_terrain_rotation_recovery': ParameterValue(
+                        LaunchConfiguration(
+                            'allow_terrain_rotation_recovery'
+                        ),
+                        value_type=bool,
+                    ),
+                    'terrain_rotation_recovery_horizon': ParameterValue(
+                        LaunchConfiguration(
+                            'terrain_rotation_recovery_horizon'
+                        ),
+                        value_type=float,
+                    ),
+                    'terrain_rotation_recovery_max_angular_speed': (
+                        ParameterValue(
+                            LaunchConfiguration(
+                                'terrain_rotation_recovery_max_angular_speed'
+                            ),
+                            value_type=float,
+                        )
+                    ),
+                    'standoff_reaction_margin': ParameterValue(
+                        LaunchConfiguration('standoff_reaction_margin'),
                         value_type=float,
                     ),
                     'metric_recovery_history_s': ParameterValue(

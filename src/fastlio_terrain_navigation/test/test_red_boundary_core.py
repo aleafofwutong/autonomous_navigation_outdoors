@@ -244,6 +244,131 @@ def test_nav2_guard_blends_visual_centering_before_corridor_check():
     assert math.isclose(command.angular_z, 0.05, abs_tol=1e-9)
 
 
+def test_nav2_guard_reaches_straight_cruise_speed_only_on_straights():
+    kwargs = {
+        'max_forward_speed': 1.0,
+        'straight_cruise_speed': 1.0,
+        'straight_cruise_min_input_speed': 0.60,
+        'straight_cruise_max_angular_speed': 0.10,
+        'straight_cruise_max_curvature': 0.08,
+        'straight_cruise_max_heading_error': 0.08,
+        'straight_cruise_max_center_offset': 0.10,
+    }
+
+    straight = guard_navigation_command(
+        straight_ground_corridor(), 0.75, 0.05, **kwargs
+    )
+    turning = guard_navigation_command(
+        straight_ground_corridor(), 0.75, 0.20, **kwargs
+    )
+    approaching_goal = guard_navigation_command(
+        straight_ground_corridor(), 0.30, 0.0, **kwargs
+    )
+
+    assert straight.safe
+    assert straight.reason == 'nav2_straight_cruise'
+    assert straight.linear_x == 1.0
+    assert turning.safe
+    assert turning.linear_x == 0.75
+    assert approaching_goal.safe
+    assert approaching_goal.linear_x == 0.30
+
+
+def test_nav2_guard_falls_back_when_cruise_sweep_is_unsafe():
+    corridor = straight_ground_corridor(left_y=0.65, right_y=-0.65)
+
+    command = guard_navigation_command(
+        corridor,
+        0.60,
+        0.10,
+        max_forward_speed=1.0,
+        straight_cruise_speed=1.0,
+        straight_cruise_min_input_speed=0.60,
+        straight_cruise_max_angular_speed=0.10,
+        straight_cruise_max_curvature=0.08,
+        straight_cruise_max_heading_error=0.08,
+        straight_cruise_max_center_offset=0.10,
+        prediction_horizon=1.25,
+    )
+
+    assert command.safe
+    assert command.reason == 'nav2_ribbon_guard'
+    assert command.linear_x == 0.60
+
+
+def test_nav2_guard_does_not_cruise_toward_visible_bend():
+    corridor = GroundCorridor(
+        left=GroundBoundary(0.10, 1.0, 0.5, 5.0, 0.01),
+        right=GroundBoundary(0.10, -1.0, 0.5, 5.0, 0.01),
+        lookahead_x=1.5,
+        center_offset=0.16,
+        heading_error=0.10,
+        minimum_width=2.0,
+        confidence=0.9,
+        center_curvature=0.04,
+    )
+
+    command = guard_navigation_command(
+        corridor,
+        0.75,
+        0.04,
+        max_forward_speed=1.0,
+        straight_cruise_speed=1.0,
+        straight_cruise_min_input_speed=0.60,
+        straight_cruise_max_angular_speed=0.06,
+        straight_cruise_max_curvature=0.05,
+        straight_cruise_max_heading_error=0.08,
+        straight_cruise_max_center_offset=0.10,
+    )
+
+    assert command.safe
+    assert command.reason == 'nav2_ribbon_guard'
+    assert command.linear_x == 0.75
+
+
+def test_nav2_guard_allows_incremental_in_place_bend_alignment():
+    corridor = GroundCorridor(
+        left=GroundBoundary(0.30, 0.85, 0.4, 3.0, 0.01),
+        right=GroundBoundary(0.30, -0.85, 0.4, 3.0, 0.01),
+        lookahead_x=1.5,
+        center_offset=0.0,
+        heading_error=0.29,
+        minimum_width=1.7,
+        confidence=0.9,
+    )
+
+    command = guard_navigation_command(
+        corridor,
+        0.0,
+        0.35,
+        max_forward_speed=1.0,
+        max_angular_speed=0.35,
+        prediction_horizon=0.35,
+    )
+
+    assert command.safe
+    assert command.linear_x == 0.0
+    assert command.angular_z == 0.35
+
+
+def test_pure_visual_rotation_can_override_opposing_nav2_turn():
+    command = guard_navigation_command(
+        straight_ground_corridor(),
+        0.0,
+        -0.35,
+        max_forward_speed=1.0,
+        max_angular_speed=0.35,
+        prediction_horizon=0.35,
+        guidance_angular_z=0.25,
+        guidance_weight=1.0,
+    )
+
+    assert command.safe
+    assert command.reason == 'nav2_vision_guided'
+    assert command.linear_x == 0.0
+    assert command.angular_z == 0.25
+
+
 def test_nav2_guard_rejects_reverse_and_boundary_crossing():
     corridor = straight_ground_corridor(left_y=0.65, right_y=-0.65)
 
@@ -349,6 +474,24 @@ def test_terrain_trajectory_distinguishes_unknown_from_obstacle():
 
     costs[20, 27] = 100
     assert terrain_trajectory_status(*arguments) == 'blocked'
+
+
+def test_rotation_may_reuse_but_not_expand_initial_occupied_cells():
+    costs = np.zeros((80, 80), dtype=np.int16)
+    resolution = 0.05
+    origin = -2.0
+    row = int(math.floor((0.0 - origin) / resolution))
+    column = int(math.floor((0.40 - origin) / resolution))
+    costs[row, column] = 100
+    arguments = (
+        costs, resolution, origin, origin, 0.0, 0.0, 0.0,
+        0.0, 0.20, 0.80, 0.45, 0.45, 0.36, 70, 0.10,
+    )
+
+    assert terrain_trajectory_status(*arguments) == 'blocked'
+    assert terrain_trajectory_status(
+        *arguments, allow_initial_occupied=True
+    ) == 'clear'
 
 
 def test_horizontal_red_decoration_is_not_a_road_boundary():
@@ -672,6 +815,29 @@ def test_forward_linear_turn_tangent_does_not_shift_blind_body_area():
         center_offset=0.041,
         heading_error=0.498,
         minimum_width=1.945,
+        confidence=0.8,
+    )
+
+    command = compute_metric_follow_command(
+        corridor,
+        nominal_speed=0.30,
+        boundary_safety_margin=0.18,
+    )
+
+    assert command.safe
+    assert command.linear_x > 0.0
+
+
+def test_gentle_forward_turn_tangent_does_not_cross_blind_body_area():
+    # At higher speed the bend first appears just beyond the front footprint.
+    # Its 13-degree tangent must not be extrapolated underneath the robot.
+    corridor = GroundCorridor(
+        left=GroundBoundary(0.242, 0.583, 0.55, 1.85, 0.03),
+        right=GroundBoundary(0.242, -1.345, 0.55, 1.85, 0.03),
+        lookahead_x=1.5,
+        center_offset=-0.145,
+        heading_error=0.237,
+        minimum_width=1.927,
         confidence=0.8,
     )
 

@@ -234,6 +234,16 @@ class RedBoundaryFollower(Node):
         )
         self.declare_parameter('input_cmd_vel_timeout_s', 0.30)
         self.declare_parameter('nav2_vision_steering_weight', 0.70)
+        self.declare_parameter(
+            'allow_visual_continuation_on_nav_timeout', False
+        )
+        self.declare_parameter('visual_continuation_speed', 0.10)
+        self.declare_parameter('straight_cruise_speed', 0.0)
+        self.declare_parameter('straight_cruise_min_input_speed', 0.0)
+        self.declare_parameter('straight_cruise_max_angular_speed', 0.0)
+        self.declare_parameter('straight_cruise_max_curvature', 0.0)
+        self.declare_parameter('straight_cruise_max_heading_error', 0.0)
+        self.declare_parameter('straight_cruise_max_center_offset', 0.0)
         self.declare_parameter('terrain_costmap_topic', '/terrain_map/costmap')
         self.declare_parameter('odometry_topic', '/terrain/odometry_3d')
         self.declare_parameter('motion_enabled', False)
@@ -304,6 +314,11 @@ class RedBoundaryFollower(Node):
         self.declare_parameter('terrain_stop_distance', 0.80)
         self.declare_parameter('terrain_half_width', 0.42)
         self.declare_parameter('terrain_maximum_cost', 70)
+        self.declare_parameter('allow_terrain_rotation_recovery', False)
+        self.declare_parameter('terrain_rotation_recovery_horizon', 0.35)
+        self.declare_parameter(
+            'terrain_rotation_recovery_max_angular_speed', 0.35
+        )
         self.declare_parameter(
             'allow_camera_lidar_unknown_progress', False
         )
@@ -1555,7 +1570,13 @@ class RedBoundaryFollower(Node):
             make_xyzi_cloud(header, points, intensity)
         )
 
-    def _terrain_guard_reason(self, now, command):
+    def _terrain_guard_reason(
+        self,
+        now,
+        command,
+        prediction_horizon=None,
+        allow_initial_occupied=False,
+    ):
         if not self.get_parameter('use_terrain_guard').value:
             return None
         with self.lock:
@@ -1590,7 +1611,12 @@ class RedBoundaryFollower(Node):
                 float(self.get_parameter('footprint_half_width').value),
             ),
             int(self.get_parameter('terrain_maximum_cost').value),
-            float(self.get_parameter('prediction_horizon').value),
+            (
+                float(self.get_parameter('prediction_horizon').value)
+                if prediction_horizon is None
+                else float(prediction_horizon)
+            ),
+            allow_initial_occupied,
         )
         if status == 'clear':
             return None
@@ -1603,6 +1629,7 @@ class RedBoundaryFollower(Node):
         now,
         raw_corridor,
         nav_command,
+        vision_linear,
         vision_angular,
         configured_guidance_weight,
     ):
@@ -1639,6 +1666,34 @@ class RedBoundaryFollower(Node):
                 ),
                 guidance_angular_z=vision_angular,
                 guidance_weight=weight,
+                straight_cruise_speed=float(
+                    self.get_parameter('straight_cruise_speed').value
+                ),
+                straight_cruise_min_input_speed=float(
+                    self.get_parameter(
+                        'straight_cruise_min_input_speed'
+                    ).value
+                ),
+                straight_cruise_max_angular_speed=float(
+                    self.get_parameter(
+                        'straight_cruise_max_angular_speed'
+                    ).value
+                ),
+                straight_cruise_max_curvature=float(
+                    self.get_parameter(
+                        'straight_cruise_max_curvature'
+                    ).value
+                ),
+                straight_cruise_max_heading_error=float(
+                    self.get_parameter(
+                        'straight_cruise_max_heading_error'
+                    ).value
+                ),
+                straight_cruise_max_center_offset=float(
+                    self.get_parameter(
+                        'straight_cruise_max_center_offset'
+                    ).value
+                ),
             )
             if candidate.safe and self._terrain_guard_reason(
                 now, candidate
@@ -1648,6 +1703,110 @@ class RedBoundaryFollower(Node):
                     candidate.angular_z,
                     True,
                     'nav2_terrain_steering_recovery',
+                )
+
+        visual_speed = min(
+            max(0.0, float(vision_linear)),
+            max(0.0, float(self.get_parameter(
+                'visual_continuation_speed'
+            ).value)),
+        )
+        if visual_speed > 0.0:
+            candidate = guard_navigation_command(
+                raw_corridor,
+                visual_speed,
+                vision_angular,
+                footprint_front=float(
+                    self.get_parameter('footprint_front').value
+                ),
+                footprint_rear=float(
+                    self.get_parameter('footprint_rear').value
+                ),
+                footprint_half_width=float(
+                    self.get_parameter('footprint_half_width').value
+                ),
+                safety_margin=float(
+                    self.get_parameter('boundary_safety_margin').value
+                ),
+                prediction_horizon=float(
+                    self.get_parameter('prediction_horizon').value
+                ),
+                max_forward_speed=float(
+                    self.get_parameter('max_forward_speed').value
+                ),
+                max_angular_speed=float(
+                    self.get_parameter('max_angular_speed').value
+                ),
+            )
+            if candidate.safe and self._terrain_guard_reason(
+                now, candidate, allow_initial_occupied=True
+            ) is None:
+                return FollowCommand(
+                    candidate.linear_x,
+                    candidate.angular_z,
+                    True,
+                    'nav2_terrain_visual_recovery',
+                )
+        if not bool(self.get_parameter(
+            'allow_terrain_rotation_recovery'
+        ).value):
+            return None
+
+        # A forward arc may intersect the inside of a bend even though a
+        # short in-place alignment is safe. Re-evaluate after every increment.
+        recovery_horizon = max(0.05, float(self.get_parameter(
+            'terrain_rotation_recovery_horizon'
+        ).value))
+        recovery_max_angular = min(
+            float(self.get_parameter('max_angular_speed').value),
+            max(0.0, float(self.get_parameter(
+                'terrain_rotation_recovery_max_angular_speed'
+            ).value)),
+        )
+        tried_weights = []
+        for weight in (1.0, configured_guidance_weight, 0.0):
+            if any(abs(weight - tried) < 1e-6 for tried in tried_weights):
+                continue
+            tried_weights.append(weight)
+            candidate = guard_navigation_command(
+                raw_corridor,
+                0.0,
+                nav_command[1],
+                footprint_front=float(
+                    self.get_parameter('footprint_front').value
+                ),
+                footprint_rear=float(
+                    self.get_parameter('footprint_rear').value
+                ),
+                footprint_half_width=float(
+                    self.get_parameter('footprint_half_width').value
+                ),
+                safety_margin=float(
+                    self.get_parameter('boundary_safety_margin').value
+                ),
+                prediction_horizon=recovery_horizon,
+                max_forward_speed=float(
+                    self.get_parameter('max_forward_speed').value
+                ),
+                max_angular_speed=recovery_max_angular,
+                guidance_angular_z=vision_angular,
+                guidance_weight=weight,
+            )
+            if (
+                candidate.safe
+                and abs(candidate.angular_z) >= 0.08
+                and self._terrain_guard_reason(
+                    now,
+                    candidate,
+                    prediction_horizon=recovery_horizon,
+                    allow_initial_occupied=True,
+                ) is None
+            ):
+                return FollowCommand(
+                    0.0,
+                    candidate.angular_z,
+                    True,
+                    'nav2_terrain_rotation_recovery',
                 )
         return None
 
@@ -1674,6 +1833,7 @@ class RedBoundaryFollower(Node):
         recovery_only = False
         vision_angular = None
         guidance_weight = 0.0
+        vision_linear = command.linear_x
         if command_mode not in ('follow', 'nav2_guard'):
             command = FollowCommand(0.0, 0.0, False, 'invalid_command_mode')
         elif command_mode == 'nav2_guard':
@@ -1684,9 +1844,33 @@ class RedBoundaryFollower(Node):
                     self.get_parameter('input_cmd_vel_timeout_s').value
                 )
             ):
-                command = FollowCommand(
-                    0.0, 0.0, False, 'nav2_command_timeout'
+                visual_continuation = (
+                    bool(self.get_parameter(
+                        'allow_visual_continuation_on_nav_timeout'
+                    ).value)
+                    and command.safe
+                    and raw_corridor is not None
                 )
+                if visual_continuation:
+                    speed = min(
+                        max(0.0, command.linear_x),
+                        max(0.0, float(self.get_parameter(
+                            'visual_continuation_speed'
+                        ).value)),
+                    )
+                    command = FollowCommand(
+                        speed,
+                        command.angular_z,
+                        True,
+                        'visual_continuation_nav_timeout',
+                    )
+                    nav_command = (command.linear_x, command.angular_z)
+                    vision_angular = command.angular_z
+                    guidance_weight = 1.0
+                else:
+                    command = FollowCommand(
+                        0.0, 0.0, False, 'nav2_command_timeout'
+                    )
             elif command.safe:
                 recovery_only = (
                     command.reason == 'metric_corridor_reacquire'
@@ -1729,6 +1913,34 @@ class RedBoundaryFollower(Node):
                     ),
                     guidance_weight=(
                         guidance_weight
+                    ),
+                    straight_cruise_speed=float(
+                        self.get_parameter('straight_cruise_speed').value
+                    ),
+                    straight_cruise_min_input_speed=float(
+                        self.get_parameter(
+                            'straight_cruise_min_input_speed'
+                        ).value
+                    ),
+                    straight_cruise_max_angular_speed=float(
+                        self.get_parameter(
+                            'straight_cruise_max_angular_speed'
+                        ).value
+                    ),
+                    straight_cruise_max_curvature=float(
+                        self.get_parameter(
+                            'straight_cruise_max_curvature'
+                        ).value
+                    ),
+                    straight_cruise_max_heading_error=float(
+                        self.get_parameter(
+                            'straight_cruise_max_heading_error'
+                        ).value
+                    ),
+                    straight_cruise_max_center_offset=float(
+                        self.get_parameter(
+                            'straight_cruise_max_center_offset'
+                        ).value
                     ),
                 )
                 if recovery_only and command.safe:
@@ -1793,6 +2005,7 @@ class RedBoundaryFollower(Node):
                     now,
                     raw_corridor,
                     nav_command,
+                    vision_linear,
                     vision_angular,
                     guidance_weight,
                 )
@@ -1888,6 +2101,9 @@ class RedBoundaryFollower(Node):
                         max_angular_speed=float(
                             self.get_parameter('max_angular_speed').value
                         ),
+                        rotation_horizon=float(self.get_parameter(
+                            'terrain_rotation_recovery_horizon'
+                        ).value),
                     )
                     allowed = command.safe
                     reason = command.reason

@@ -102,6 +102,11 @@ def generate_launch_description():
             'explorer_params', default_value=explorer_params
         ),
         DeclareLaunchArgument('nav2_params', default_value=nav2_params),
+        DeclareLaunchArgument('nav2_max_linear_speed', default_value='0.16'),
+        DeclareLaunchArgument('nav2_min_linear_speed', default_value='-0.08'),
+        DeclareLaunchArgument('nav2_linear_velocity_std', default_value='0.08'),
+        DeclareLaunchArgument('nav2_max_angular_speed', default_value='0.42'),
+        DeclareLaunchArgument('nav2_min_angular_speed', default_value='-0.42'),
         OpaqueFunction(function=_prepare_launch),
         Node(
             package='robot_state_publisher',
@@ -195,6 +200,21 @@ def generate_launch_description():
                     'output_cmd_vel_topic'
                 ),
                 'costmap_topic': LaunchConfiguration('costmap_topic'),
+                'max_linear_speed': LaunchConfiguration(
+                    'nav2_max_linear_speed'
+                ),
+                'min_linear_speed': LaunchConfiguration(
+                    'nav2_min_linear_speed'
+                ),
+                'linear_velocity_std': LaunchConfiguration(
+                    'nav2_linear_velocity_std'
+                ),
+                'max_angular_speed': LaunchConfiguration(
+                    'nav2_max_angular_speed'
+                ),
+                'min_angular_speed': LaunchConfiguration(
+                    'nav2_min_angular_speed'
+                ),
             }.items(),
         ),
         Node(

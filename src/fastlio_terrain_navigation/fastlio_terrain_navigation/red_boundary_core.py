@@ -1338,8 +1338,8 @@ def _footprint_clearance(
         + corridor.right.slope_at(observed_start)
     )
     forward_turn_tangent = (
-        observed_start > float(footprint_front) + 0.10
-        and abs(math.atan(mean_observed_slope)) > math.radians(20.0)
+        observed_start > float(footprint_front) + 0.05
+        and abs(math.atan(mean_observed_slope)) > math.radians(8.0)
     )
     observed = np.ones(points_x.shape, dtype=bool)
     if (
@@ -1433,6 +1433,12 @@ def guard_navigation_command(
     max_angular_speed: float = 0.80,
     guidance_angular_z: Optional[float] = None,
     guidance_weight: float = 0.0,
+    straight_cruise_speed: float = 0.0,
+    straight_cruise_min_input_speed: float = 0.0,
+    straight_cruise_max_angular_speed: float = 0.0,
+    straight_cruise_max_curvature: float = 0.0,
+    straight_cruise_max_heading_error: float = 0.0,
+    straight_cruise_max_center_offset: float = 0.0,
 ) -> FollowCommand:
     """Fuse Nav2 with visual steering and reject a predicted tape crossing."""
     if corridor is None:
@@ -1456,19 +1462,44 @@ def guard_navigation_command(
                 visual_angular, 'nav2_vision_guided_recovery'
             ))
     for candidate, reason in candidate_angular:
-        if command_stays_inside_corridor(
-            corridor,
-            bounded_linear,
-            candidate,
-            footprint_front,
-            footprint_rear,
-            footprint_half_width,
-            safety_margin,
-            prediction_horizon,
-        ):
-            return FollowCommand(
-                bounded_linear, candidate, True, reason
+        linear_candidates = [(bounded_linear, reason)]
+        cruise_speed = float(np.clip(
+            straight_cruise_speed, 0.0, max_forward_speed
+        ))
+        cruise_allowed = (
+            cruise_speed > bounded_linear
+            and bounded_linear >= max(0.0, straight_cruise_min_input_speed)
+            and abs(candidate) <= max(
+                0.0, straight_cruise_max_angular_speed
             )
+            and abs(corridor.center_curvature) <= max(
+                0.0, straight_cruise_max_curvature
+            )
+            and abs(corridor.heading_error) <= max(
+                0.0, straight_cruise_max_heading_error
+            )
+            and abs(corridor.center_offset) <= max(
+                0.0, straight_cruise_max_center_offset
+            )
+        )
+        if cruise_allowed:
+            linear_candidates.insert(0, (
+                cruise_speed, 'nav2_straight_cruise'
+            ))
+        for candidate_linear, candidate_reason in linear_candidates:
+            if command_stays_inside_corridor(
+                corridor,
+                candidate_linear,
+                candidate,
+                footprint_front,
+                footprint_rear,
+                footprint_half_width,
+                safety_margin,
+                prediction_horizon,
+            ):
+                return FollowCommand(
+                    candidate_linear, candidate, True, candidate_reason
+                )
     return FollowCommand(
         0.0, 0.0, False, 'nav2_command_leaves_ribbon_corridor'
     )
@@ -1646,6 +1677,7 @@ def terrain_trajectory_status(
     footprint_half_width: float,
     maximum_cost: int = 70,
     rotation_horizon: float = 0.80,
+    allow_initial_occupied: bool = False,
 ) -> str:
     """Classify a command sweep as clear, unknown, or blocked."""
     costs = np.asarray(costs)
@@ -1686,7 +1718,10 @@ def terrain_trajectory_status(
     )
     local_x, local_y = np.meshgrid(longitudinal, lateral, indexing='xy')
     saw_unknown = False
-    for path_x, path_y, path_yaw in zip(pose_x, pose_y, yaw):
+    initial_occupied = set()
+    for sample_index, (path_x, path_y, path_yaw) in enumerate(zip(
+        pose_x, pose_y, yaw
+    )):
         heading = robot_yaw + float(path_yaw)
         cosine = math.cos(heading)
         sine = math.sin(heading)
@@ -1711,8 +1746,18 @@ def terrain_trajectory_status(
         if not np.all(valid):
             saw_unknown = True
         sampled = costs[rows[valid], columns[valid]]
-        if np.any(sampled >= maximum_cost):
-            return 'blocked'
+        blocked = sampled >= maximum_cost
+        if np.any(blocked):
+            flat_cells = (
+                rows[valid][blocked] * costs.shape[1]
+                + columns[valid][blocked]
+            )
+            if sample_index == 0 and allow_initial_occupied:
+                initial_occupied.update(int(cell) for cell in flat_cells)
+            elif any(
+                int(cell) not in initial_occupied for cell in flat_cells
+            ):
+                return 'blocked'
         if np.any(sampled < 0):
             saw_unknown = True
     return 'unknown' if saw_unknown else 'clear'
@@ -1734,6 +1779,7 @@ def terrain_trajectory_is_clear(
     footprint_half_width: float,
     maximum_cost: int = 70,
     rotation_horizon: float = 0.80,
+    allow_initial_occupied: bool = False,
 ) -> bool:
     """Return whether the complete command arc is observed and traversable."""
     return terrain_trajectory_status(
@@ -1752,4 +1798,5 @@ def terrain_trajectory_is_clear(
         footprint_half_width,
         maximum_cost,
         rotation_horizon,
+        allow_initial_occupied,
     ) == 'clear'
